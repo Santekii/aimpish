@@ -172,7 +172,7 @@ final class AppleMusicService: ObservableObject {
             genre: item.genre ?? "",
             composer: item.composer ?? "",
             comment: item.comments ?? "",
-            year: item.year > 0 ? item.year : nil,
+            year: releaseYear(of: item),
             trackNumber: item.albumTrackNumber > 0 ? item.albumTrackNumber : nil,
             discNumber: item.discNumber > 0 ? item.discNumber : nil,
             duration: item.playbackDuration,
@@ -184,6 +184,14 @@ final class AppleMusicService: ObservableObject {
             isDRM: isDRM,
             artworkData: artwork
         )
+    }
+
+    private func releaseYear(of item: MPMediaItem) -> Int? {
+        if let date = item.value(forProperty: MPMediaItemPropertyReleaseDate) as? Date {
+            let year = Calendar.current.component(.year, from: date)
+            return year > 0 ? year : nil
+        }
+        return nil
     }
 
     private func trackID(for persistentID: MPMediaEntityPersistentID) -> UUID {

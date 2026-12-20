@@ -506,7 +506,7 @@ struct MusicPageView: View {
         let dy = value.translation.height
         guard abs(dx) > abs(dy) * 1.4, abs(dx) > 50 else { return }
         app.showPlayerMenu = false
-        app.showMenu = false
+        showMenu = false
         if dx < 0 {
             if app.page == 1 { app.page = 2 }
         } else {

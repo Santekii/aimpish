@@ -307,7 +307,8 @@ final class LyricsStore: ObservableObject {
             found.append(contentsOf: await fetchLrclib(components.url))
         }
 
-        if found.isEmpty, let stripped = Self.stripTitle(title), stripped != title {
+        if found.isEmpty, !Self.stripTitle(title).isEmpty, Self.stripTitle(title) != title {
+            let stripped = Self.stripTitle(title)
             var components = URLComponents(string: "https://lrclib.net/api/search")!
             components.queryItems = [URLQueryItem(name: "q", value: stripped)]
             found.append(contentsOf: await fetchLrclib(components.url))
