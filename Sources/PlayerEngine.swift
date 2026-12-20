@@ -70,6 +70,9 @@ final class PlayerEngine: ObservableObject {
         configureBands()
         configureSession()
         configureRemoteCommands()
+        // Smoother pitch shifting and no phase-vocoder colouring when neutral.
+        timePitch.overlap = 8
+        updateTimePitch()
         applyEQ()
     }
 
@@ -171,12 +174,21 @@ final class PlayerEngine: ObservableObject {
 
     func setRate(_ value: Float) {
         rate = min(max(value, 0.25), 4.0)
-        timePitch.rate = rate
+        updateTimePitch()
     }
 
     func setPitch(_ semitones: Float) {
         pitchSemitones = min(max(semitones, -24), 24)
+        updateTimePitch()
+    }
+
+    /// The time/pitch unit is a phase vocoder: even at neutral settings it
+    /// colours the sound ("canned" audio). Bypass it unless it is needed.
+    private func updateTimePitch() {
+        timePitch.rate = rate
         timePitch.pitch = pitchSemitones * 100
+        let neutral = abs(rate - 1) < 0.001 && abs(pitchSemitones) < 0.001
+        timePitch.bypass = neutral
     }
 
     func resetTempoAndPitch() {
@@ -373,6 +385,7 @@ final class PlayerEngine: ObservableObject {
 
         timePitch.rate = rate
         timePitch.pitch = pitchSemitones * 100
+        timePitch.bypass = abs(rate - 1) < 0.001 && abs(pitchSemitones) < 0.001
         player.play()
 
         isPlaying = true

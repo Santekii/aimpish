@@ -13,8 +13,10 @@ struct ContentView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                     MusicPageView()
                         .frame(width: geo.size.width, height: geo.size.height)
-                    AlbumsPageView()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                    if app.promax {
+                        AlbumsPageView()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
                 }
                 .offset(x: -CGFloat(app.page) * geo.size.width)
                 .animation(.spring(response: 0.36, dampingFraction: 0.86), value: app.page)

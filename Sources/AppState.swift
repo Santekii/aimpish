@@ -44,7 +44,10 @@ final class AppState: ObservableObject {
     @Published var lyricsOffset: Double = 0
 
     @Published var promax: Bool = UserDefaults.standard.object(forKey: "promax") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(promax, forKey: "promax") }
+        didSet {
+            UserDefaults.standard.set(promax, forKey: "promax")
+            if !promax, page == 2 { page = 1 }
+        }
     }
 
     @Published var columns: Int = {
@@ -262,7 +265,17 @@ final class AppState: ObservableObject {
         for track in apple.tracks where !localIdentities.contains(track.identity) {
             tracks.append(track)
         }
-        albumsCache = Album.group(tracks)
+        // An "album" needs an actual album tag. The Default playlist and
+        // untagged files must never show up here.
+        let grouped = Album.group(tracks.filter {
+            !$0.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
+        albumsCache = grouped.filter { album in
+            let title = album.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !title.isEmpty
+                && title.localizedCaseInsensitiveCompare("Default") != .orderedSame
+                && title.localizedCaseInsensitiveCompare("Без альбома") != .orderedSame
+        }
     }
 
     // MARK: - Lyrics

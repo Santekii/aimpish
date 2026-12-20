@@ -47,7 +47,6 @@ struct PlayerView: View {
                 volumeOverlay(volumeHUD)
             }
         }
-        .clipped()
         .overlay(alignment: .trailing) {
             Color.clear
                 .frame(width: 24)
@@ -219,7 +218,7 @@ struct PlayerView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 18)
         .background {
-            TopGlassBackground(radius: 26, tint: Color(hex: 0xE08FB4).opacity(0.30))
+            CoverPanelBackground(data: track?.artworkData, seed: seed, radius: 26)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -297,48 +296,6 @@ struct PlayerView: View {
         .padding(.vertical, 16)
         .glass(20)
         .transition(.opacity)
-    }
-}
-
-// MARK: - Top-rounded glass panel background (native on iOS 26+)
-
-struct TopGlassBackground: View {
-    var radius: CGFloat = 26
-    var tint: Color? = nil
-
-    var body: some View {
-        if #available(iOS 26.0, *) {
-            Color.clear
-                .glassEffect(
-                    nativeGlass(tint: tint),
-                    in: TopRoundedRectangle(radius: radius)
-                )
-        } else {
-            TopRoundedRectangle(radius: radius)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    TopRoundedRectangle(radius: radius)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.26),
-                                    Color.white.opacity(0.06),
-                                    Theme.pinkDeep.opacity(0.20)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                )
-                .overlay(
-                    TopRoundedRectangle(radius: radius)
-                        .fill(tint ?? .clear)
-                )
-                .overlay(
-                    TopRoundedRectangle(radius: radius)
-                        .stroke(Color.white.opacity(0.30), lineWidth: 1)
-                )
-        }
     }
 }
 

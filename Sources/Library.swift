@@ -37,8 +37,10 @@ final class Library: ObservableObject {
         load()
         if playlists.isEmpty {
             playlists = [Playlist(id: Self.defaultPlaylistID, name: "Default", isDefault: true)]
-            save()
         }
+        // Persist the slim (no artwork) index right away so a legacy bloated
+        // library.json is replaced on first launch after the update.
+        save()
         rescan()
     }
 
@@ -149,6 +151,7 @@ final class Library: ObservableObject {
     }
 
     func updateTrack(_ updated: Track) {
+        Self.storeCover(updated.artworkData, for: updated.id)
         for index in defaultTracks.indices where defaultTracks[index].id == updated.id {
             defaultTracks[index] = updated
         }
@@ -264,8 +267,79 @@ final class Library: ObservableObject {
 
     // MARK: - Files
 
-    nonisolated static func uniqueDestination(for name: String, in folder: URL) -> URL {
-        let base = (name as NSString).deletingPathExtension
+    // MARK: - Cover files (kept out of library.json)
+
+    nonisolated static func coverURL(for id: UUID) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Covers", isDirectory: true)
+            .appendingPathComponent("\(id.uuidString).jpg")
+    }
+
+    nonisolated static func storeCover(_ data: Data?, for id: UUID) {
+        let url = coverURL(for: id)
+        if let data {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? data.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Loads covers from disk (or from the audio file once, for libraries
+    /// saved before covers were split out) off the main thread.
+    private func rehydrateCovers() {
+        let pending: [(id: UUID, url: URL?)] = allLocalTracks.compactMap { track in
+            track.artworkData == nil ? (track.id, track.url) : nil
+        }
+        guard !pending.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            var map: [UUID: Data] = [:]
+            for entry in pending {
+                if let data = try? Data(contentsOf: Self.coverURL(for: entry.id)) {
+                    map[entry.id] = data
+                    continue
+                }
+                guard let url = entry.url else { continue }
+                let asset = AVURLAsset(url: url)
+                if let art = asset.commonMetadata.first(where: { $0.commonKey == .commonKeyArtwork })?.dataValue {
+                    map[entry.id] = art
+                    Self.storeCover(art, for: entry.id)
+                }
+            }
+            guard !map.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                var defaults = self.defaultTracks
+                var defaultsChanged = false
+                for index in defaults.indices where defaults[index].artworkData == nil {
+                    if let art = map[defaults[index].id] {
+                        defaults[index].artworkData = art
+                        defaultsChanged = true
+                    }
+                }
+                if defaultsChanged { self.defaultTracks = defaults }
+
+                var custom = self.customTracks
+                var customChanged = false
+                for key in Array(custom.keys) {
+                    guard var list = custom[key] else { continue }
+                    for index in list.indices where list[index].artworkData == nil {
+                        if let art = map[list[index].id] {
+                            list[index].artworkData = art
+                            customChanged = true
+                        }
+                    }
+                    custom[key] = list
+                }
+                if customChanged { self.customTracks = custom }
+            }
+        }
+    }
+
+    nonisolated static func uniqueDestination(for name: String, in folder: URL) -> URL {        let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = folder.appendingPathComponent(name)
         var counter = 1
@@ -313,7 +387,11 @@ final class Library: ObservableObject {
             bitrate = Int((Double(size) * 8 / duration / 1000).rounded())
         }
 
+        let id = UUID()
+        if let artwork { Self.storeCover(artwork, for: id) }
+
         return Track(
+            id: id,
             source: .local,
             url: url,
             title: title,
@@ -404,6 +482,7 @@ final class Library: ObservableObject {
                 return (id, alive)
             }
         )
+        rehydrateCovers()
     }
 
     private func save() {

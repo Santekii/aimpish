@@ -143,6 +143,68 @@ struct Track: Identifiable, Hashable, Codable {
     }
 }
 
+// MARK: - Codable (artwork is stored in separate files, not in library.json)
+
+extension Track {
+    private enum CodingKeys: String, CodingKey {
+        case id, source, url, persistentID
+        case title, artist, album, albumArtist, genre, composer, comment
+        case year, trackNumber, discNumber
+        case duration, format, sampleRate, bitrate, channels, fileSize, isDRM
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        source = try c.decode(TrackSource.self, forKey: .source)
+        url = try c.decodeIfPresent(URL.self, forKey: .url)
+        persistentID = try c.decodeIfPresent(UInt64.self, forKey: .persistentID)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decode(String.self, forKey: .artist)
+        album = try c.decode(String.self, forKey: .album)
+        albumArtist = try c.decode(String.self, forKey: .albumArtist)
+        genre = try c.decode(String.self, forKey: .genre)
+        composer = try c.decode(String.self, forKey: .composer)
+        comment = try c.decode(String.self, forKey: .comment)
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        trackNumber = try c.decodeIfPresent(Int.self, forKey: .trackNumber)
+        discNumber = try c.decodeIfPresent(Int.self, forKey: .discNumber)
+        duration = try c.decode(TimeInterval.self, forKey: .duration)
+        format = try c.decode(String.self, forKey: .format)
+        sampleRate = try c.decode(Int.self, forKey: .sampleRate)
+        bitrate = try c.decode(Int.self, forKey: .bitrate)
+        channels = try c.decode(Int.self, forKey: .channels)
+        fileSize = try c.decode(Int64.self, forKey: .fileSize)
+        isDRM = try c.decode(Bool.self, forKey: .isDRM)
+        artworkData = nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(source, forKey: .source)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(persistentID, forKey: .persistentID)
+        try c.encode(title, forKey: .title)
+        try c.encode(artist, forKey: .artist)
+        try c.encode(album, forKey: .album)
+        try c.encode(albumArtist, forKey: .albumArtist)
+        try c.encode(genre, forKey: .genre)
+        try c.encode(composer, forKey: .composer)
+        try c.encode(comment, forKey: .comment)
+        try c.encodeIfPresent(year, forKey: .year)
+        try c.encodeIfPresent(trackNumber, forKey: .trackNumber)
+        try c.encodeIfPresent(discNumber, forKey: .discNumber)
+        try c.encode(duration, forKey: .duration)
+        try c.encode(format, forKey: .format)
+        try c.encode(sampleRate, forKey: .sampleRate)
+        try c.encode(bitrate, forKey: .bitrate)
+        try c.encode(channels, forKey: .channels)
+        try c.encode(fileSize, forKey: .fileSize)
+        try c.encode(isDRM, forKey: .isDRM)
+    }
+}
+
 struct Album: Identifiable, Hashable {
     var id: String
     var title: String

@@ -115,10 +115,9 @@ struct MusicPageView: View {
         } message: {
             Text("Файлы будут удалены с устройства.")
         }
-        .onChange(of: app.playlistTracks) { list in
+        .onChange(of: app.playlistTracks.map(\.id)) { ids in
             if selectionMode {
-                let ids = Set(list.map { $0.id })
-                selected = selected.intersection(ids)
+                selected = selected.intersection(Set(ids))
             }
         }
     }
@@ -505,16 +504,13 @@ struct MusicPageView: View {
         }
         .padding(.bottom, 18)
         .background {
-            PlaylistPanelBackground(notched: showFAB, tint: panelTint)
-                .ignoresSafeArea(edges: .bottom)
+            CoverPanelBackground(
+                data: app.current?.artworkData,
+                seed: app.current?.title ?? "Aimpish",
+                radius: 24
+            )
+            .ignoresSafeArea(edges: .bottom)
         }
-    }
-
-    private var panelTint: Color {
-        if let data = app.current?.artworkData {
-            return Color(uiColor: ArtworkCache.shared.averageColor(for: data)).opacity(0.9)
-        }
-        return Color(hex: 0xE08FB4)
     }
 
     private var miniTitle: String {
@@ -531,61 +527,9 @@ struct MusicPageView: View {
         app.showPlayerMenu = false
         showMenu = false
         if dx < 0 {
-            if app.page == 1 { app.page = 2 }
+            if app.page == 1, app.promax { app.page = 2 }
         } else {
             if app.page > 0 { app.page -= 1 }
-        }
-    }
-}
-
-// MARK: - Panel background
-
-struct PlaylistPanelBackground: View {
-    var notched: Bool
-    var tint: Color
-
-    var body: some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                Color.clear
-                    .glassEffect(
-                        nativeGlass(tint: tint.opacity(0.42)),
-                        in: TopRoundedRectangle(radius: 24)
-                    )
-            } else {
-                TopRoundedRectangle(radius: 24)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        TopRoundedRectangle(radius: 24)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.28),
-                                        Color.white.opacity(0.05),
-                                        tint.opacity(0.30)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    )
-                    .overlay(
-                        TopRoundedRectangle(radius: 24)
-                            .fill(tint.opacity(0.24))
-                    )
-                    .overlay(
-                        TopRoundedRectangle(radius: 24)
-                            .stroke(Color.white.opacity(0.30), lineWidth: 1)
-                    )
-            }
-        }
-        .mask {
-            if notched {
-                NotchedPanel(notchX: 49, notchRadius: 37)
-                    .fill(Color.black, style: FillStyle(eoFill: true, antialiased: true))
-            } else {
-                TopRoundedRectangle(radius: 24).fill(Color.black)
-            }
         }
     }
 }

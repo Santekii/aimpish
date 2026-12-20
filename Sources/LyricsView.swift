@@ -180,13 +180,13 @@ struct LyricsView: View {
     // MARK: - Lyrics display
 
     private func lyricsContent(_ track: Track, doc: LyricsDoc) -> some View {
-        VStack(spacing: 0) {
-            trackRow(track)
-            if doc.synced {
-                offsetRow
+        lyricsScroll(doc, currentIndex: currentLine)
+            .overlay(alignment: .bottom) {
+                if doc.synced {
+                    offsetRow
+                        .padding(.bottom, 16)
+                }
             }
-            lyricsScroll(doc, currentIndex: currentLine)
-        }
     }
 
     private func syncCurrentLine() {
@@ -203,8 +203,8 @@ struct LyricsView: View {
             Button("−0,5 с") { app.lyricsOffset -= 0.5 }
             Text(offsetLabel)
                 .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(Theme.dim)
-                .frame(minWidth: 58)
+                .foregroundStyle(.white.opacity(0.75))
+                .frame(minWidth: 50)
             Button("+0,5 с") { app.lyricsOffset += 0.5 }
             if abs(app.lyricsOffset) > 0.001 {
                 Button("Сброс") { app.lyricsOffset = 0 }
@@ -212,12 +212,11 @@ struct LyricsView: View {
             }
         }
         .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(.white.opacity(0.82))
+        .foregroundStyle(.white.opacity(0.88))
         .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .glass(12)
-        .padding(.top, 10)
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .glass(19, interactive: true)
     }
 
     private var offsetLabel: String {
@@ -225,32 +224,49 @@ struct LyricsView: View {
         return "\(sign)\(String(format: "%.1f", app.lyricsOffset).replacingOccurrences(of: ".", with: ",")) с"
     }
 
+    /// Apple Music style: huge lines filling the screen, the current one
+    /// scales up and brightens, far lines dim, and the list glides to centre.
     private func lyricsScroll(_ doc: LyricsDoc, currentIndex: Int) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 26) {
                     ForEach(Array(doc.lines.enumerated()), id: \.offset) { index, line in
                         Button {
                             if let time = line.time {
                                 app.seek(to: max(0, time - app.lyricsOffset))
                             }
                         } label: {
-                            Text(line.text)
-                                .font(.system(size: 16, weight: index == currentIndex ? .bold : .regular))
-                                .foregroundStyle(index == currentIndex ? Color.white : Color.white.opacity(0.52))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(line.text.isEmpty ? "♪" : line.text)
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundStyle(.white)
                                 .multilineTextAlignment(.leading)
-                                .padding(.vertical, 4)
+                                .lineSpacing(3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .scaleEffect(index == currentIndex ? 1 : 0.86, anchor: .leading)
+                                .opacity(lineOpacity(index, current: currentIndex))
+                                .animation(.spring(response: 0.46, dampingFraction: 0.84), value: currentIndex)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .id(index)
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 22)
-                .padding(.bottom, 180)
+                .padding(.horizontal, 24)
+                .padding(.top, 240)
+                .padding(.bottom, 280)
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.14),
+                        .init(color: .black, location: 0.86),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .onAppear {
                 lastScrolledIndex = currentIndex
                 DispatchQueue.main.async {
@@ -260,10 +276,21 @@ struct LyricsView: View {
             .onChange(of: currentIndex) { value in
                 guard value != lastScrolledIndex else { return }
                 lastScrolledIndex = value
-                withAnimation(.easeInOut(duration: 0.35)) {
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) {
                     proxy.scrollTo(max(0, value), anchor: .center)
                 }
             }
+        }
+    }
+
+    private func lineOpacity(_ index: Int, current: Int) -> Double {
+        guard current >= 0 else { return 0.88 }
+        switch abs(index - current) {
+        case 0: return 1
+        case 1: return 0.60
+        case 2: return 0.40
+        case 3: return 0.26
+        default: return 0.16
         }
     }
 

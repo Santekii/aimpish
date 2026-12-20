@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 enum Theme {
     static let bg = Color(hex: 0x0B0B0B)
@@ -246,20 +247,29 @@ final class ArtworkCache {
     func image(for data: Data) -> UIImage? {
         let cacheKey = key(for: data)
         if let cached = images.object(forKey: cacheKey) { return cached }
-        guard let image = UIImage(data: data) else { return nil }
-        let pixels = image.size.width * image.size.height * image.scale * image.scale
-        let cost = Int(max(1, pixels * 4))
+        // Decode straight to a thumbnail: a 3000px cover otherwise gets fully
+        // decoded on the main thread the first time it scrolls on screen.
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 720
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cg)
+        let cost = Int(max(1, cg.width * cg.height * 4))
         images.setObject(image, forKey: cacheKey, cost: cost)
         return image
     }
 
-    /// 28x28 aspect-filled thumbnail; stretching it gives a soft backdrop
+    /// 64x64 aspect-filled thumbnail; stretching it gives a soft backdrop
     /// without running a full-screen Gaussian blur every frame.
     func backdrop(for data: Data) -> UIImage? {
         let cacheKey = key(for: data)
         if let cached = backdrops.object(forKey: cacheKey) { return cached }
         guard let source = image(for: data), let cg = source.cgImage else { return nil }
-        let side = 28
+        let side = 64
         guard let context = CGContext(
             data: nil,
             width: side,
@@ -476,6 +486,52 @@ struct AmbientBackdrop: View {
             )
         }
         .ignoresSafeArea()
+    }
+}
+
+/// Bottom panel whose Liquid Glass is filled with the *current cover art*
+/// (mockup `.plbottom`), not a flat average colour. The artwork is the
+/// cached 64px backdrop stretched behind the glass, so it stays cheap.
+struct CoverPanelBackground: View {
+    var data: Data?
+    var seed: String
+    var radius: CGFloat = 24
+    var dim: Double = 0.26
+
+    var body: some View {
+        let shape = TopRoundedRectangle(radius: radius)
+
+        ZStack {
+            GeometryReader { geo in
+                Group {
+                    if let data, let image = ArtworkCache.shared.backdrop(for: data) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .saturation(1.25)
+                    } else {
+                        FallbackCover(seed: seed)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+            }
+
+            shape.fill(Color.black.opacity(dim))
+
+            if #available(iOS 26.0, *) {
+                Color.clear
+                    .glassEffect(nativeGlass(clear: true), in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+
+            GlassSheen(radius: radius, strength: 0.85)
+
+            shape.stroke(Color.white.opacity(0.28), lineWidth: 1)
+        }
+        .clipShape(shape)
     }
 }
 

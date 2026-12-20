@@ -56,13 +56,27 @@ final class AppleMusicService: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             let items = MPMediaQuery.songs().items ?? []
+
+            // Artwork is fetched and JPEG-encoded once per album. Doing it per
+            // track (thousands of 360px encodes) stalled the main thread for
+            // seconds right after launch.
+            var artByAlbum: [String: Data] = [:]
+            var seenAlbums = Set<String>()
+            for item in items {
+                let key = Self.albumKey(for: item)
+                guard seenAlbums.insert(key).inserted else { continue }
+                if let image = item.artwork?.image(at: CGSize(width: 320, height: 320)) {
+                    artByAlbum[key] = image.jpegData(compressionQuality: 0.72)
+                }
+            }
+
             var result: [Track] = []
             result.reserveCapacity(items.count)
             var map: [UUID: MPMediaItem] = [:]
             map.reserveCapacity(items.count)
 
             for item in items {
-                let track = Self.makeTrack(from: item)
+                let track = Self.makeTrack(from: item, artwork: artByAlbum[Self.albumKey(for: item)])
                 map[track.id] = item
                 result.append(track)
             }
@@ -160,7 +174,7 @@ final class AppleMusicService: ObservableObject {
             return
         }
         let id = Self.trackID(for: item.persistentID)
-        nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item)
+        nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item, artwork: nil)
         duration = item.playbackDuration
         let time = player.currentPlaybackTime
         position = time
@@ -190,9 +204,13 @@ final class AppleMusicService: ObservableObject {
 
     // MARK: - Mapping
 
-    private nonisolated static func makeTrack(from item: MPMediaItem) -> Track {
-        let artwork = item.artwork?.image(at: CGSize(width: 360, height: 360))?
-            .jpegData(compressionQuality: 0.78)
+    private nonisolated static func albumKey(for item: MPMediaItem) -> String {
+        let artist = item.albumArtist ?? item.artist ?? ""
+        let album = item.albumTitle ?? ""
+        return "\(artist.lowercased())|\(album.lowercased())"
+    }
+
+    private nonisolated static func makeTrack(from item: MPMediaItem, artwork: Data?) -> Track {
         let isDRM = item.assetURL == nil
         return Track(
             id: trackID(for: item.persistentID),
