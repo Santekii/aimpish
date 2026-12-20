@@ -76,7 +76,7 @@ struct PlayerView: View {
                     }
                 }
 
-                lyricsStrip
+                LyricsStripView()
 
                 GlassIconButton(symbol: "ellipsis", size: 42, iconSize: 18) {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -87,61 +87,6 @@ struct PlayerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
-    }
-
-    private var lyricsStrip: some View {
-        let lines = app.stripLines()
-        return Button {
-            if let track = app.current {
-                app.openLyrics(for: track)
-            }
-        } label: {
-            VStack(spacing: 0) {
-                if lines.hasCurrent {
-                    Text(lines.top.isEmpty ? " " : lines.top)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .frame(height: 22)
-                    Text(lines.current)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(height: 22)
-                    Text(lines.bottom.isEmpty ? " " : lines.bottom)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .frame(height: 22)
-                } else {
-                    Text(track == nil ? "Aimpish" : "Текст не найден")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(height: 22)
-                    if track != nil {
-                        Text("нажмите, чтобы найти")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .frame(height: 22)
-                    }
-                }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity)
-            .frame(height: 70)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.30),
-                        .init(color: .black, location: 0.70),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var playerMenu: some View {
@@ -191,6 +136,7 @@ struct PlayerView: View {
             }
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: app.promax ? CGFloat.infinity : 168)
+            .overlay(CoverSheen(radius: 26))
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(.white.opacity(0.28), lineWidth: 1)
@@ -251,21 +197,7 @@ struct PlayerView: View {
         VStack(spacing: 0) {
             transportRow
 
-            HStack {
-                Text(app.position.clock)
-                Spacer()
-                Text("−" + max(0, app.duration - app.position).clock)
-            }
-            .font(.system(size: 12).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.95))
-            .padding(.horizontal, 4)
-            .padding(.top, 6)
-
-            WaveformView(progress: progress) { fraction in
-                app.seek(to: fraction * max(app.duration, 0.01))
-            }
-            .padding(.horizontal, 4)
-            .padding(.top, 4)
+            PlayerProgressView()
 
             HStack {
                 Button("EQ") {
@@ -290,11 +222,6 @@ struct PlayerView: View {
             TopGlassBackground(radius: 26, tint: Color(hex: 0xE08FB4).opacity(0.30))
                 .ignoresSafeArea(edges: .bottom)
         }
-    }
-
-    private var progress: Double {
-        guard app.duration > 0 else { return 0 }
-        return min(1, max(0, app.position / app.duration))
     }
 
     private var transportRow: some View {
@@ -421,21 +348,44 @@ struct WaveformView: View {
     var progress: Double
     var onSeek: (Double) -> Void
 
-    private let bars = 64
+    /// Static bar heights: computed once instead of 64 `sin/cos` calls per tick frame.
+    private static let heights: [CGFloat] = (0..<64).map { index in
+        let x = Double(index)
+        let a = abs(sin(x * 0.63 + 0.4))
+        let b = abs(cos(x * 0.27 + 0.8))
+        let c = abs(sin(x * 1.31 + 1.7))
+        return CGFloat(0.24 + 0.56 * (a * 0.5 + b * 0.3 + c * 0.2))
+    }
 
     var body: some View {
         GeometryReader { geo in
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<bars, id: \.self) { index in
-                    Capsule()
-                        .fill(Double(index) / Double(bars) <= progress
-                              ? Color.white
-                              : Color.white.opacity(0.42))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: max(3, geo.size.height * height(for: index)))
+            Canvas { context, size in
+                let heights = Self.heights
+                let count = heights.count
+                let spacing: CGFloat = 2
+                let width = max(1, (size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+                let radius = width / 2
+
+                var played = Path()
+                var rest = Path()
+                for index in 0..<count {
+                    let height = max(3, size.height * heights[index])
+                    let rect = CGRect(
+                        x: CGFloat(index) * (width + spacing),
+                        y: (size.height - height) / 2,
+                        width: width,
+                        height: height
+                    )
+                    let bar = Path(roundedRect: rect, cornerRadius: radius)
+                    if Double(index) / Double(count) <= progress {
+                        played.addPath(bar)
+                    } else {
+                        rest.addPath(bar)
+                    }
                 }
+                context.fill(rest, with: .color(Color.white.opacity(0.42)))
+                context.fill(played, with: .color(Color.white))
             }
-            .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -446,14 +396,6 @@ struct WaveformView: View {
             )
         }
         .frame(height: 46)
-    }
-
-    private func height(for index: Int) -> CGFloat {
-        let x = Double(index)
-        let a = abs(sin(x * 0.63 + 0.4))
-        let b = abs(cos(x * 0.27 + 0.8))
-        let c = abs(sin(x * 1.31 + 1.7))
-        return CGFloat(0.24 + 0.56 * (a * 0.5 + b * 0.3 + c * 0.2))
     }
 }
 

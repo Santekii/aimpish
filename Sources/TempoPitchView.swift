@@ -16,7 +16,7 @@ struct TempoPitchView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Темп")
 
             VStack(spacing: 20) {
                 Text("Темп и тональность")

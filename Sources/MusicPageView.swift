@@ -53,7 +53,7 @@ struct MusicPageView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Aimpish")
 
             VStack(spacing: 0) {
                 header
@@ -115,8 +115,11 @@ struct MusicPageView: View {
         } message: {
             Text("Файлы будут удалены с устройства.")
         }
-        .onChange(of: app.playlistTracks.map { $0.id }) { _ in
-            selected = selected.intersection(Set(app.playlistTracks.map { $0.id }))
+        .onChange(of: app.playlistTracks) { list in
+            if selectionMode {
+                let ids = Set(list.map { $0.id })
+                selected = selected.intersection(ids)
+            }
         }
     }
 
@@ -324,7 +327,27 @@ struct MusicPageView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 62)
-            .background(playing ? Theme.pink.opacity(0.10) : Color.clear)
+            .background {
+                if playing {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Theme.pink.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.07), .clear],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Theme.pink.opacity(0.22), lineWidth: 1)
+                        )
+                        .padding(.horizontal, 6)
+                }
+            }
             .overlay(alignment: .bottom) {
                 Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
             }
@@ -488,8 +511,8 @@ struct MusicPageView: View {
     }
 
     private var panelTint: Color {
-        if let data = app.current?.artworkData, let image = UIImage(data: data) {
-            return Color(uiColor: averageColor(of: image))
+        if let data = app.current?.artworkData {
+            return Color(uiColor: ArtworkCache.shared.averageColor(for: data)).opacity(0.9)
         }
         return Color(hex: 0xE08FB4)
     }
@@ -565,30 +588,4 @@ struct PlaylistPanelBackground: View {
             }
         }
     }
-}
-
-func averageColor(of image: UIImage) -> UIColor {
-    guard let cg = image.cgImage else { return UIColor(red: 0.88, green: 0.56, blue: 0.70, alpha: 1) }
-    let fallback = UIColor(red: 0.88, green: 0.56, blue: 0.70, alpha: 1)
-    var pixel = [UInt8](repeating: 0, count: 4)
-    let drawn = pixel.withUnsafeMutableBytes { raw -> Bool in
-        guard let context = CGContext(
-            data: raw.baseAddress,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return false }
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return true
-    }
-    guard drawn else { return fallback }
-    return UIColor(
-        red: CGFloat(pixel[0]) / 255,
-        green: CGFloat(pixel[1]) / 255,
-        blue: CGFloat(pixel[2]) / 255,
-        alpha: 1
-    )
 }

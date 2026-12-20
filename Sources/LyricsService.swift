@@ -109,6 +109,8 @@ final class LyricsStore: ObservableObject {
 
     private let cacheURL: URL
     private let session: URLSession
+    private let saveQueue = DispatchQueue(label: "com.aimpish.lyrics.save", qos: .utility)
+    private var parsed: [String: LyricsDoc] = [:]
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -129,40 +131,53 @@ final class LyricsStore: ObservableObject {
     // MARK: - Cache
 
     func doc(for track: Track) -> LyricsDoc? {
-        guard let entry = cache[track.identity] else { return nil }
-        return LyricsParser.parse(entry.raw, source: entry.source)
+        let key = track.identity
+        if let cached = parsed[key] { return cached }
+        guard let entry = cache[key] else { return nil }
+        let doc = LyricsParser.parse(entry.raw, source: entry.source)
+        parsed[key] = doc
+        return doc
     }
 
     func attach(_ doc: LyricsDoc, to track: Track) {
+        let key = track.identity
         let raw = doc.raw
-        cache[track.identity] = CachedLyrics(raw: raw, synced: doc.synced, source: doc.source)
+        cache[key] = CachedLyrics(raw: raw, synced: doc.synced, source: doc.source)
+        parsed[key] = doc
         save()
         objectWillChange.send()
     }
 
     func attach(raw: String, source: String, synced: Bool? = nil, to track: Track) {
+        let key = track.identity
         let doc = LyricsParser.parse(raw, source: source)
         let value = synced ?? doc.synced
-        cache[track.identity] = CachedLyrics(raw: raw, synced: value, source: source)
+        cache[key] = CachedLyrics(raw: raw, synced: value, source: source)
+        parsed[key] = nil
         save()
         objectWillChange.send()
     }
 
     func remove(for track: Track) {
-        cache[track.identity] = nil
+        let key = track.identity
+        cache[key] = nil
+        parsed[key] = nil
         save()
         objectWillChange.send()
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(cache) else { return }
-        try? data.write(to: cacheURL, options: .atomic)
+        let snapshot = cache
+        let url = cacheURL
+        saveQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     // MARK: - Local sources
 
-    func sidecarText(for track: Track) -> String? {
-        guard let url = track.url else { return nil }
+    nonisolated private static func sidecarText(for url: URL) -> String? {
         let lrc = url.deletingPathExtension().appendingPathExtension("lrc")
         if let text = try? String(contentsOf: lrc, encoding: .utf8), !text.isEmpty {
             return text
@@ -170,8 +185,7 @@ final class LyricsStore: ObservableObject {
         return nil
     }
 
-    func embeddedText(for track: Track) -> String? {
-        guard let url = track.url else { return nil }
+    nonisolated private static func embeddedText(for url: URL) -> String? {
         let asset = AVURLAsset(url: url)
         for item in asset.metadata {
             guard let id = item.identifier?.rawValue else { continue }
@@ -190,16 +204,24 @@ final class LyricsStore: ObservableObject {
     func resolve(for track: Track, allowNetwork: Bool = true) async -> LyricsDoc? {
         if let cached = doc(for: track) { return cached }
 
-        if let embedded = embeddedText(for: track) {
-            let doc = LyricsParser.parse(embedded, source: "ТЕГ")
-            attach(doc, to: track)
-            return doc
-        }
+        if let url = track.url {
+            let embedded = await Task.detached(priority: .utility) {
+                Self.embeddedText(for: url)
+            }.value
+            if let embedded {
+                let doc = LyricsParser.parse(embedded, source: "ТЕГ")
+                attach(doc, to: track)
+                return doc
+            }
 
-        if let sidecar = sidecarText(for: track) {
-            let doc = LyricsParser.parse(sidecar, source: "LRC")
-            attach(doc, to: track)
-            return doc
+            let sidecar = await Task.detached(priority: .utility) {
+                Self.sidecarText(for: url)
+            }.value
+            if let sidecar {
+                let doc = LyricsParser.parse(sidecar, source: "LRC")
+                attach(doc, to: track)
+                return doc
+            }
         }
 
         guard allowNetwork else { return nil }

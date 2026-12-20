@@ -7,11 +7,20 @@ enum PlaylistSelection: Hashable {
     case local(UUID)
 }
 
+/// Publishes only the playback head (a few times per second).
+/// Views that show progress/lyrics observe this directly, so ticks never
+/// re-render the rest of the app.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var position: TimeInterval = 0
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let library = Library()
-    let player = PlayerEngine()
-    let apple = AppleMusicService()
+    let clock = PlaybackClock()
+    let player: PlayerEngine
+    let apple: AppleMusicService
     let lyrics = LyricsStore()
     let presets = EQPresetStore()
 
@@ -46,17 +55,48 @@ final class AppState: ObservableObject {
     }
 
     private var bag = Set<AnyCancellable>()
+    private var albumsCache: [Album] = []
 
     init() {
+        player = PlayerEngine()
+        apple = AppleMusicService()
+
+        // Forward only the player state the UI actually renders.
+        // EQ/preamp/balance/volume are observed directly by their screens,
+        // so dragging EQ sliders never re-renders the three main pages.
         Publishers.MergeMany(
-            library.objectWillChange,
-            player.objectWillChange,
-            apple.objectWillChange,
-            lyrics.objectWillChange,
-            presets.objectWillChange
+            player.$current.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$isPlaying.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$duration.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$rate.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$pitchSemitones.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$shuffle.map { _ in Void() }.eraseToAnyPublisher(),
+            player.$repeatMode.map { _ in Void() }.eraseToAnyPublisher(),
+            apple.objectWillChange.eraseToAnyPublisher(),
+            lyrics.objectWillChange.eraseToAnyPublisher(),
+            presets.objectWillChange.eraseToAnyPublisher()
         )
         .sink { [weak self] _ in self?.objectWillChange.send() }
         .store(in: &bag)
+
+        library.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.rebuildAlbums()
+                self.objectWillChange.send()
+            }
+            .store(in: &bag)
+
+        apple.$tracks
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.rebuildAlbums()
+                self.objectWillChange.send()
+            }
+            .store(in: &bag)
 
         player.$current
             .compactMap { $0 }
@@ -73,6 +113,17 @@ final class AppState: ObservableObject {
                 self.handleCurrentChange(track)
             }
             .store(in: &bag)
+
+        player.onPosition = { [weak self] time in
+            guard let self, self.source == .local else { return }
+            if self.clock.position != time { self.clock.position = time }
+        }
+        apple.onPosition = { [weak self] time in
+            guard let self, self.source == .appleMusic else { return }
+            if self.clock.position != time { self.clock.position = time }
+        }
+
+        rebuildAlbums()
     }
 
     // MARK: - Unified player
@@ -86,7 +137,7 @@ final class AppState: ObservableObject {
     }
 
     var position: TimeInterval {
-        source == .local ? player.position : apple.position
+        clock.position
     }
 
     var duration: TimeInterval {
@@ -101,12 +152,14 @@ final class AppState: ObservableObject {
         if track.source == .appleMusic {
             if player.isPlaying { player.pause() }
             source = .appleMusic
+            clock.position = 0
             if !apple.authorized { apple.requestAccess() }
             let filtered = queue.filter { $0.source == .appleMusic }
             apple.play(track, queue: filtered.isEmpty ? [track] : filtered)
         } else {
             if apple.isPlaying { apple.pause() }
             source = .local
+            clock.position = 0
             let filtered = queue.filter { $0.source == .local }
             player.play(track, queue: filtered.isEmpty ? [track] : filtered)
         }
@@ -197,13 +250,19 @@ final class AppState: ObservableObject {
         selectedAlbum = nil
     }
 
+    // MARK: - Albums (cached; rebuilt only when the libraries change)
+
     var allAlbums: [Album] {
+        albumsCache
+    }
+
+    private func rebuildAlbums() {
         var tracks = library.allLocalTracks
         let localIdentities = Set(tracks.map { $0.identity })
         for track in apple.tracks where !localIdentities.contains(track.identity) {
             tracks.append(track)
         }
-        return Album.group(tracks)
+        albumsCache = Album.group(tracks)
     }
 
     // MARK: - Lyrics

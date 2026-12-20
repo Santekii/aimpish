@@ -71,15 +71,66 @@ func nativeGlass(tint: Color? = nil, interactive: Bool = false, clear: Bool = fa
     return glass
 }
 
+/// Visible sheen/tint layer that sits on top of the system Liquid Glass sample,
+/// reproducing the textured glass of the mockup on dark backgrounds.
+struct GlassSheen: View {
+    var radius: CGFloat = 14
+    var tint: Color? = nil
+    var strength: CGFloat = 1
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.15 * strength),
+                        Color.white.opacity(0.045 * strength),
+                        Color.white.opacity(0.085 * strength)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.16 * strength), .clear],
+                        startPoint: .topLeading,
+                        endPoint: .center
+                    )
+                )
+            )
+            .overlay {
+                if let tint {
+                    shape.fill(tint.opacity(0.16 * strength))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.46), Color.white.opacity(0.14)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+            .allowsHitTesting(false)
+    }
+}
+
 extension View {
     /// Native Liquid Glass on iOS 26+, hand-made material fallback on older systems.
     @ViewBuilder
     func glass(_ radius: CGFloat = 14, tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
-            self.glassEffect(
-                nativeGlass(tint: tint, interactive: interactive),
-                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-            )
+            self
+                .background { GlassSheen(radius: radius, tint: tint) }
+                .glassEffect(
+                    nativeGlass(tint: tint, interactive: interactive),
+                    in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+                )
         } else {
             self.background(GlassBackground(radius: radius, tint: tint))
         }
@@ -88,10 +139,35 @@ extension View {
     @ViewBuilder
     func glassCircle(interactive: Bool = true) -> some View {
         if #available(iOS 26.0, *) {
-            self.glassEffect(
-                nativeGlass(interactive: interactive),
-                in: Circle()
-            )
+            self
+                .background {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.18),
+                                    Color.white.opacity(0.055)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.50), Color.white.opacity(0.14)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                        )
+                        .allowsHitTesting(false)
+                }
+                .glassEffect(
+                    nativeGlass(interactive: interactive),
+                    in: Circle()
+                )
         } else {
             self.background(GlassBackground(radius: 999))
         }
@@ -132,15 +208,137 @@ struct GlassIconButton: View {
     }
 }
 
-// MARK: - Cover art
+// MARK: - Artwork cache
 
-private func stableHash(_ value: String) -> UInt32 {
-    var hash: UInt32 = 5381
-    for byte in value.utf8 {
-        hash = (hash &* 33) &+ UInt32(byte)
+/// Decodes artwork once per unique payload and keeps tiny pre-blurred backdrops
+/// so the UI never re-decodes or re-blurs full-size covers while rendering.
+final class ArtworkCache {
+    static let shared = ArtworkCache()
+
+    private let images = NSCache<NSString, UIImage>()
+    private let backdrops = NSCache<NSString, UIImage>()
+    private let colors = NSCache<NSString, UIColor>()
+
+    private init() {
+        images.countLimit = 140
+        images.totalCostLimit = 72 * 1024 * 1024
+        backdrops.countLimit = 6
+        colors.countLimit = 160
     }
-    return hash
+
+    private func key(for data: Data) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let count = data.count
+        let step = max(1, count / 384)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress, count > 0 else { return }
+            var index = 0
+            while index < count {
+                hash = (hash ^ UInt64(base[index])) &* 1_099_511_628_211
+                index += step
+            }
+            hash = (hash ^ UInt64(base[count - 1])) &* 1_099_511_628_211
+        }
+        hash = (hash ^ UInt64(count)) &* 1_099_511_628_211
+        return "\(count)-\(String(hash, radix: 16))" as NSString
+    }
+
+    func image(for data: Data) -> UIImage? {
+        let cacheKey = key(for: data)
+        if let cached = images.object(forKey: cacheKey) { return cached }
+        guard let image = UIImage(data: data) else { return nil }
+        let pixels = image.size.width * image.size.height * image.scale * image.scale
+        let cost = Int(max(1, pixels * 4))
+        images.setObject(image, forKey: cacheKey, cost: cost)
+        return image
+    }
+
+    /// 28x28 aspect-filled thumbnail; stretching it gives a soft backdrop
+    /// without running a full-screen Gaussian blur every frame.
+    func backdrop(for data: Data) -> UIImage? {
+        let cacheKey = key(for: data)
+        if let cached = backdrops.object(forKey: cacheKey) { return cached }
+        guard let source = image(for: data), let cg = source.cgImage else { return nil }
+        let side = 28
+        guard let context = CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .medium
+        let sw = CGFloat(cg.width)
+        let sh = CGFloat(cg.height)
+        guard sw > 0, sh > 0 else { return nil }
+        let scale = max(CGFloat(side) / sw, CGFloat(side) / sh)
+        let dw = sw * scale
+        let dh = sh * scale
+        context.draw(
+            cg,
+            in: CGRect(x: (CGFloat(side) - dw) / 2, y: (CGFloat(side) - dh) / 2, width: dw, height: dh)
+        )
+        guard let out = context.makeImage() else { return nil }
+        let result = UIImage(cgImage: out)
+        backdrops.setObject(result, forKey: cacheKey)
+        return result
+    }
+
+    func averageColor(for data: Data) -> UIColor {
+        let fallback = UIColor(red: 0.88, green: 0.56, blue: 0.70, alpha: 1)
+        let cacheKey = key(for: data)
+        if let cached = colors.object(forKey: cacheKey) { return cached }
+        guard let image = image(for: data), let cg = image.cgImage else { return fallback }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let drawn = pixel.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(
+                data: raw.baseAddress,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return fallback }
+        let color = UIColor(
+            red: CGFloat(pixel[0]) / 255,
+            green: CGFloat(pixel[1]) / 255,
+            blue: CGFloat(pixel[2]) / 255,
+            alpha: 1
+        )
+        colors.setObject(color, forKey: cacheKey)
+        return color
+    }
 }
+
+/// Light sheen laid over square artwork (mockup `.art::before`, `.cv::after`).
+struct CoverSheen: View {
+    var radius: CGFloat = 14
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.24), location: 0),
+                        .init(color: Color.white.opacity(0.04), location: 0.42),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Cover art
 
 struct CoverArt: View {
     var data: Data?
@@ -149,7 +347,7 @@ struct CoverArt: View {
 
     var body: some View {
         Group {
-            if let data, let image = UIImage(data: data) {
+            if let data, let image = ArtworkCache.shared.image(for: data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -159,6 +357,14 @@ struct CoverArt: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
+}
+
+private func stableHash(_ value: String) -> UInt32 {
+    var hash: UInt32 = 5381
+    for byte in value.utf8 {
+        hash = (hash &* 33) &+ UInt32(byte)
+    }
+    return hash
 }
 
 struct FallbackCover: View {
@@ -214,19 +420,19 @@ struct CoverBackdrop: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Group {
-                    if let data, let image = UIImage(data: data) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        FallbackCover(seed: seed)
-                    }
+                if let data, let image = ArtworkCache.shared.backdrop(for: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .opacity(0.95)
+                } else {
+                    FallbackCover(seed: seed)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                 }
-                .frame(width: geo.size.width * 1.35, height: geo.size.height * 1.35)
-                .blur(radius: 40)
-                .saturation(1.3)
-                .opacity(0.95)
 
                 LinearGradient(
                     colors: [
@@ -240,6 +446,34 @@ struct CoverBackdrop: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Dark cover-derived texture for secondary screens. Gives native Liquid
+/// Glass something to refract instead of sitting on flat black.
+struct AmbientBackdrop: View {
+    var data: Data?
+    var seed: String
+    var intensity: Double = 0.46
+
+    var body: some View {
+        ZStack {
+            Theme.bg
+
+            CoverBackdrop(data: data, seed: seed)
+                .opacity(intensity)
+
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0.18),
+                    Color.black.opacity(0.24),
+                    Color.black.opacity(0.46)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
         .ignoresSafeArea()
     }

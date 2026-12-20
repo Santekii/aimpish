@@ -17,6 +17,7 @@ struct LyricsView: View {
     @State private var localEQ = false
     @State private var localTempo = false
     @State private var lastScrolledIndex = -2
+    @State private var currentLine = -1
 
     private var track: Track? { app.lyricsTrack ?? app.current }
     private var doc: LyricsDoc? {
@@ -27,7 +28,7 @@ struct LyricsView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: track?.artworkData, seed: track?.title ?? "Текст")
 
             if let track {
                 VStack(spacing: 0) {
@@ -43,7 +44,19 @@ struct LyricsView: View {
                 Spacer()
             }
         }
-        .onAppear { prepare() }
+        .onAppear {
+            prepare()
+            syncCurrentLine()
+        }
+        .onReceive(app.clock.$position) { _ in
+            syncCurrentLine()
+        }
+        .onChange(of: app.activeLyrics) { _ in
+            syncCurrentLine()
+        }
+        .onChange(of: app.lyricsOffset) { _ in
+            syncCurrentLine()
+        }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.plainText, UTType(filenameExtension: "lrc") ?? .plainText],
@@ -116,6 +129,7 @@ struct LyricsView: View {
         HStack(spacing: 10) {
             CoverArt(data: track.artworkData, seed: track.title, radius: 10)
                 .frame(width: 56, height: 56)
+                .overlay(CoverSheen(radius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(.white.opacity(0.2), lineWidth: 1)
@@ -166,14 +180,22 @@ struct LyricsView: View {
     // MARK: - Lyrics display
 
     private func lyricsContent(_ track: Track, doc: LyricsDoc) -> some View {
-        let currentIndex = app.lyricLineIndex(for: doc)
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             trackRow(track)
             if doc.synced {
                 offsetRow
             }
-            lyricsScroll(doc, currentIndex: currentIndex)
+            lyricsScroll(doc, currentIndex: currentLine)
         }
+    }
+
+    private func syncCurrentLine() {
+        guard let track, let doc = app.lyrics.doc(for: track) else {
+            if currentLine != -1 { currentLine = -1 }
+            return
+        }
+        let value = app.lyricLineIndex(for: doc)
+        if value != currentLine { currentLine = value }
     }
 
     private var offsetRow: some View {
@@ -192,6 +214,9 @@ struct LyricsView: View {
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(.white.opacity(0.82))
         .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .glass(12)
         .padding(.top, 10)
     }
 
@@ -384,14 +409,7 @@ struct LyricsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
-                    )
-            )
+            .glass(14)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -432,7 +450,7 @@ struct LyricsView: View {
 
     private var pasteSheet: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: track?.artworkData, seed: track?.title ?? "Текст")
 
             VStack(spacing: 12) {
                 HStack {
@@ -457,14 +475,8 @@ struct LyricsView: View {
                     .tint(Theme.pink)
                     .scrollContentBackground(.hidden)
                     .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.white.opacity(0.06))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                            )
-                    )
+                    .frame(minHeight: 220)
+                    .glass(14)
 
                 Text("Можно вставить обычный текст или LRC с таймкодами [mm:ss.xx] — тогда строки будут подсвечиваться синхронно.")
                     .font(.system(size: 10.5))

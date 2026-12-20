@@ -7,14 +7,18 @@ final class AppleMusicService: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var nowPlaying: Track?
     @Published private(set) var isPlaying = false
-    @Published private(set) var position: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var authorized = false
     @Published private(set) var loading = false
 
+    private(set) var position: TimeInterval = 0
+    /// Called on playback-head changes; AppState forwards it to PlaybackClock.
+    var onPosition: ((TimeInterval) -> Void)?
+
     private let player = MPMusicPlayerController.applicationQueuePlayer
     private var itemsByID: [UUID: MPMediaItem] = [:]
     private var timer: Timer?
+    private var pendingPlay: (track: Track, queue: [Track])?
 
     init() {
         authorized = MPMediaLibrary.authorizationStatus() == .authorized
@@ -47,32 +51,46 @@ final class AppleMusicService: ObservableObject {
     }
 
     func loadLibrary() {
-        guard authorized else { return }
+        guard authorized, !loading else { return }
         loading = true
-        defer { loading = false }
 
-        let items = MPMediaQuery.songs().items ?? []
-        var result: [Track] = []
-        result.reserveCapacity(items.count)
-        itemsByID.removeAll(keepingCapacity: true)
+        Task.detached(priority: .userInitiated) {
+            let items = MPMediaQuery.songs().items ?? []
+            var result: [Track] = []
+            result.reserveCapacity(items.count)
+            var map: [UUID: MPMediaItem] = [:]
+            map.reserveCapacity(items.count)
 
-        for item in items {
-            let track = makeTrack(from: item)
-            itemsByID[track.id] = item
-            result.append(track)
+            for item in items {
+                let track = Self.makeTrack(from: item)
+                map[track.id] = item
+                result.append(track)
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.itemsByID = map
+                self.tracks = result
+                self.loading = false
+                self.syncNowPlaying()
+                if let pending = self.pendingPlay {
+                    self.pendingPlay = nil
+                    self.play(pending.track, queue: pending.queue)
+                }
+            }
         }
-
-        tracks = result
-        syncNowPlaying()
     }
 
     // MARK: - Playback
 
     func play(_ track: Track, queue: [Track]) {
         guard let item = itemsByID[track.id] else {
-            loadLibrary()
-            guard let item = itemsByID[track.id] else { return }
-            play(item: item, track: track, queue: queue)
+            pendingPlay = (track, queue)
+            if authorized {
+                loadLibrary()
+            } else {
+                requestAccess()
+            }
             return
         }
         play(item: item, track: track, queue: queue)
@@ -89,6 +107,7 @@ final class AppleMusicService: ObservableObject {
         nowPlaying = track
         duration = item.playbackDuration
         position = 0
+        onPosition?(0)
         isPlaying = true
     }
 
@@ -124,8 +143,10 @@ final class AppleMusicService: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
-        player.currentPlaybackTime = max(0, min(time, duration))
-        position = player.currentPlaybackTime
+        let value = max(0, min(time, duration))
+        player.currentPlaybackTime = value
+        position = value
+        onPosition?(value)
     }
 
     // MARK: - Sync
@@ -138,26 +159,38 @@ final class AppleMusicService: ObservableObject {
             duration = 0
             return
         }
-        let id = trackID(for: item.persistentID)
-        nowPlaying = tracks.first { $0.id == id } ?? makeTrack(from: item)
+        let id = Self.trackID(for: item.persistentID)
+        nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item)
         duration = item.playbackDuration
-        position = player.currentPlaybackTime
+        let time = player.currentPlaybackTime
+        position = time
+        onPosition?(time)
         isPlaying = player.playbackState == .playing
     }
 
     private func startTimer() {
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.nowPlaying != nil else { return }
-                self.position = self.player.currentPlaybackTime
-                self.isPlaying = self.player.playbackState == .playing
-            }
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    private func poll() {
+        guard nowPlaying != nil else { return }
+        let time = player.currentPlaybackTime
+        if position != time {
+            position = time
+            onPosition?(time)
+        }
+        let playing = player.playbackState == .playing
+        if isPlaying != playing {
+            isPlaying = playing
         }
     }
 
     // MARK: - Mapping
 
-    private func makeTrack(from item: MPMediaItem) -> Track {
+    private nonisolated static func makeTrack(from item: MPMediaItem) -> Track {
         let artwork = item.artwork?.image(at: CGSize(width: 360, height: 360))?
             .jpegData(compressionQuality: 0.78)
         let isDRM = item.assetURL == nil
@@ -186,7 +219,7 @@ final class AppleMusicService: ObservableObject {
         )
     }
 
-    private func releaseYear(of item: MPMediaItem) -> Int? {
+    private nonisolated static func releaseYear(of item: MPMediaItem) -> Int? {
         if let date = item.value(forProperty: MPMediaItemPropertyReleaseDate) as? Date {
             let year = Calendar.current.component(.year, from: date)
             return year > 0 ? year : nil
@@ -194,7 +227,7 @@ final class AppleMusicService: ObservableObject {
         return nil
     }
 
-    private func trackID(for persistentID: MPMediaEntityPersistentID) -> UUID {
+    private nonisolated static func trackID(for persistentID: MPMediaEntityPersistentID) -> UUID {
         let hex = String(format: "%012llX", persistentID & 0xFFFF_FFFF_FFFF)
         return UUID(uuidString: "00000000-0000-4000-8000-\(hex)") ?? UUID()
     }

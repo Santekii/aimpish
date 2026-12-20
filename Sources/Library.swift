@@ -4,7 +4,10 @@ import UIKit
 
 @MainActor
 final class Library: ObservableObject {
-    static let defaultPlaylistID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    static let defaultPlaylistID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    nonisolated static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "alac", "flac", "wav", "aif", "aiff", "aifc", "caf", "m4b", "ogg", "opus", "ape"
+    ]
 
     @Published private(set) var playlists: [Playlist] = []
     @Published private(set) var defaultTracks: [Track] = []
@@ -14,10 +17,7 @@ final class Library: ObservableObject {
     private let musicDir: URL
     private let playlistsDir: URL
     private let indexURL: URL
-
-    private let audioExtensions: Set<String> = [
-        "mp3", "m4a", "aac", "alac", "flac", "wav", "aif", "aiff", "aifc", "caf", "m4b", "ogg", "opus", "ape"
-    ]
+    private let saveQueue = DispatchQueue(label: "com.aimpish.library.save", qos: .utility)
 
     private struct Index: Codable {
         var defaultTracks: [Track]
@@ -71,23 +71,32 @@ final class Library: ObservableObject {
     func importFiles(_ urls: [URL], into playlistID: UUID) {
         let folder = folder(for: playlistID)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = playlistID
+        let scoped = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
 
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-            guard audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
-
-            let destination = uniqueDestination(for: url.lastPathComponent, in: folder)
-            do {
-                try FileManager.default.copyItem(at: url, to: destination)
-                let track = makeTrack(for: destination)
-                append(track, to: playlistID)
-            } catch {
-                print("import failed for \(url.lastPathComponent): \(error)")
+        Task.detached(priority: .userInitiated) {
+            var made: [Track] = []
+            for (url, _) in scoped {
+                guard Self.audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
+                let destination = Self.uniqueDestination(for: url.lastPathComponent, in: folder)
+                do {
+                    try FileManager.default.copyItem(at: url, to: destination)
+                    made.append(Self.makeTrack(for: destination))
+                } catch {
+                    print("import failed for \(url.lastPathComponent): \(error)")
+                }
+            }
+            await MainActor.run {
+                for (url, flag) in scoped where flag {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                guard !made.isEmpty else { return }
+                for track in made {
+                    self.append(track, to: target)
+                }
+                self.save()
             }
         }
-        save()
     }
 
     private func append(_ track: Track, to playlistID: UUID) {
@@ -119,7 +128,7 @@ final class Library: ObservableObject {
         if defaultTracks.contains(where: { $0.id == track.id }) {
             defaultTracks.removeAll { $0.id == track.id }
         }
-        for key in customTracks.keys {
+        for key in Array(customTracks.keys) {
             customTracks[key]?.removeAll { $0.id == track.id }
         }
         save()
@@ -143,7 +152,7 @@ final class Library: ObservableObject {
         for index in defaultTracks.indices where defaultTracks[index].id == updated.id {
             defaultTracks[index] = updated
         }
-        for key in customTracks.keys {
+        for key in Array(customTracks.keys) {
             guard var list = customTracks[key] else { continue }
             for index in list.indices where list[index].id == updated.id {
                 list[index] = updated
@@ -154,7 +163,9 @@ final class Library: ObservableObject {
 
         if updated.source == .local, let url = updated.url,
            url.pathExtension.lowercased() == "mp3" {
-            TagWriter.write(updated, to: url)
+            Task.detached(priority: .utility) {
+                TagWriter.write(updated, to: url)
+            }
         }
     }
 
@@ -191,46 +202,69 @@ final class Library: ObservableObject {
         save()
     }
 
+    // MARK: - Scan
+
     func rescan() {
-        scan(folder: musicDir, into: Self.defaultPlaylistID)
-        for playlist in playlists where !playlist.isDefault {
-            scan(folder: folder(for: playlist.id), into: playlist.id)
-        }
-        save()
-    }
+        var jobs: [(url: URL, playlist: UUID)] = []
 
-    private func scan(folder: URL, into playlistID: UUID) {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: [.fileSizeKey]
-        )) ?? []
+        for playlist in playlists {
+            let folderURL = folder(for: playlist.id)
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: folderURL,
+                includingPropertiesForKeys: [.fileSizeKey]
+            )) ?? []
 
-        let audio = files.filter { audioExtensions.contains($0.pathExtension.lowercased()) }
-        var known = Set(tracks(for: playlistID).compactMap { $0.url?.path })
+            let audio = files.filter { Self.audioExtensions.contains($0.pathExtension.lowercased()) }
+            let existing = Set(audio.map { $0.path })
 
-        for file in audio where !known.contains(file.path) {
-            append(makeTrack(for: file), to: playlistID)
-            known.insert(file.path)
-        }
-
-        let existing = Set(audio.map { $0.path })
-        if playlistID == Self.defaultPlaylistID {
-            defaultTracks.removeAll { track in
-                guard let path = track.url?.path else { return false }
-                return !existing.contains(path)
+            // Drop entries whose files disappeared.
+            if playlist.id == Self.defaultPlaylistID {
+                defaultTracks.removeAll { track in
+                    guard let path = track.url?.path else { return false }
+                    return !existing.contains(path)
+                }
+            } else if var list = customTracks[playlist.id] {
+                list.removeAll { track in
+                    guard let path = track.url?.path else { return false }
+                    return !existing.contains(path)
+                }
+                customTracks[playlist.id] = list
             }
-        } else if var list = customTracks[playlistID] {
-            list.removeAll { track in
-                guard let path = track.url?.path else { return false }
-                return !existing.contains(path)
+
+            let known = Set(tracks(for: playlist.id).compactMap { $0.url?.path })
+            for file in audio where !known.contains(file.path) {
+                jobs.append((file, playlist.id))
             }
-            customTracks[playlistID] = list
+        }
+
+        guard !jobs.isEmpty else {
+            save()
+            return
+        }
+
+        let pending = jobs
+        Task.detached(priority: .utility) {
+            var made: [(track: Track, playlist: UUID)] = []
+            made.reserveCapacity(pending.count)
+            for job in pending {
+                made.append((Self.makeTrack(for: job.url), job.playlist))
+            }
+            await MainActor.run {
+                for entry in made {
+                    if let path = entry.track.url?.path,
+                       self.tracks(for: entry.playlist).contains(where: { $0.url?.path == path }) {
+                        continue
+                    }
+                    self.append(entry.track, to: entry.playlist)
+                }
+                self.save()
+            }
         }
     }
 
     // MARK: - Files
 
-    private func uniqueDestination(for name: String, in folder: URL) -> URL {
+    nonisolated static func uniqueDestination(for name: String, in folder: URL) -> URL {
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = folder.appendingPathComponent(name)
@@ -243,11 +277,12 @@ final class Library: ObservableObject {
         return candidate
     }
 
-    // MARK: - Metadata
+    // MARK: - Metadata (runs off the main thread)
 
-    func makeTrack(for url: URL) -> Track {
+    nonisolated static func makeTrack(for url: URL) -> Track {
         let asset = AVURLAsset(url: url)
         let metadata = asset.commonMetadata
+        let allMetadata = asset.metadata
 
         var title = metadata.first { $0.commonKey == .commonKeyTitle }?.stringValue ?? ""
         var artist = metadata.first { $0.commonKey == .commonKeyArtist }?.stringValue ?? ""
@@ -284,13 +319,13 @@ final class Library: ObservableObject {
             title: title,
             artist: artist,
             album: album,
-            albumArtist: text(in: asset, ids: ["TPE2", "aART"]) ?? artist,
-            genre: text(in: asset, ids: ["TCON", "©gen"]) ?? "",
-            composer: text(in: asset, ids: ["TCOM", "©wrt"]) ?? "",
-            comment: text(in: asset, ids: ["COMM", "©cmt"]) ?? "",
-            year: year(in: asset),
-            trackNumber: number(in: asset, ids: ["TRCK", "trkn"]),
-            discNumber: number(in: asset, ids: ["TPOS", "disk"]),
+            albumArtist: text(in: allMetadata, ids: ["TPE2", "aART"]) ?? artist,
+            genre: text(in: allMetadata, ids: ["TCON", "©gen"]) ?? "",
+            composer: text(in: allMetadata, ids: ["TCOM", "©wrt"]) ?? "",
+            comment: text(in: allMetadata, ids: ["COMM", "©cmt"]) ?? "",
+            year: year(in: allMetadata),
+            trackNumber: number(in: allMetadata, ids: ["TRCK", "trkn"]),
+            discNumber: number(in: allMetadata, ids: ["TPOS", "disk"]),
             duration: duration,
             format: format,
             sampleRate: sampleRate,
@@ -302,8 +337,8 @@ final class Library: ObservableObject {
         )
     }
 
-    private func text(in asset: AVAsset, ids: [String]) -> String? {
-        for item in asset.metadata {
+    nonisolated private static func text(in items: [AVMetadataItem], ids: [String]) -> String? {
+        for item in items {
             guard let identifier = item.identifier?.rawValue else { continue }
             guard ids.contains(where: { identifier.hasSuffix($0) }) else { continue }
             if let value = item.stringValue, !value.isEmpty { return value }
@@ -312,12 +347,12 @@ final class Library: ObservableObject {
         return nil
     }
 
-    private func number(in asset: AVAsset, ids: [String]) -> Int? {
-        if let raw = text(in: asset, ids: ids) {
+    nonisolated private static func number(in items: [AVMetadataItem], ids: [String]) -> Int? {
+        if let raw = text(in: items, ids: ids) {
             let head = raw.split(separator: "/").first.map(String.init) ?? raw
             return Int(head.trimmingCharacters(in: .whitespaces))
         }
-        for item in asset.metadata {
+        for item in items {
             guard let identifier = item.identifier?.rawValue,
                   ids.contains(where: { identifier.hasSuffix($0) }) else { continue }
             if let value = item.numberValue { return value.intValue }
@@ -325,13 +360,13 @@ final class Library: ObservableObject {
         return nil
     }
 
-    private func year(in asset: AVAsset) -> Int? {
-        guard let raw = text(in: asset, ids: ["TDRC", "TYER", "©day"]) else { return nil }
+    nonisolated private static func year(in items: [AVMetadataItem]) -> Int? {
+        guard let raw = text(in: items, ids: ["TDRC", "TYER", "©day"]) else { return nil }
         let digits = raw.prefix(4)
         return Int(digits)
     }
 
-    private func guessArtist(from value: String) -> String {
+    nonisolated private static func guessArtist(from value: String) -> String {
         let cleaned = value
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: ".mp3", with: "", options: .caseInsensitive)
@@ -377,7 +412,10 @@ final class Library: ObservableObject {
             customTracks: Dictionary(uniqueKeysWithValues: customTracks.map { ($0.key.uuidString, $0.value) }),
             playlists: playlists
         )
-        guard let data = try? JSONEncoder().encode(index) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        let url = indexURL
+        saveQueue.async {
+            guard let data = try? JSONEncoder().encode(index) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }

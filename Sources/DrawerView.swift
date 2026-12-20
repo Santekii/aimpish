@@ -166,6 +166,27 @@ struct DrawerView: View {
         }
         .padding(.horizontal, 18)
         .frame(height: 62)
+        .background {
+            if active {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Theme.pink.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.10), .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(Theme.pink.opacity(0.26), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 8)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
     }

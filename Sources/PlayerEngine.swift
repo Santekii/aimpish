@@ -26,7 +26,10 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var current: Track?
     @Published private(set) var isPlaying = false
     @Published private(set) var duration: TimeInterval = 0
-    @Published var position: TimeInterval = 0
+    private(set) var position: TimeInterval = 0
+
+    /// Called on every playback-head change; AppState forwards it to PlaybackClock.
+    var onPosition: ((TimeInterval) -> Void)?
 
     @Published var eqGains: [Float] = Array(repeating: 0, count: PlayerEngine.controlFrequencies.count)
     @Published var eqEnabled = true
@@ -55,6 +58,7 @@ final class PlayerEngine: ObservableObject {
     private var ticker: Timer?
     private var generation = 0
     private var isGraphReady = false
+    private var connectedFormat: AVAudioFormat?
 
     init() {
         eq = AVAudioUnitEQ(numberOfBands: Self.bandFrequencies.count)
@@ -154,6 +158,7 @@ final class PlayerEngine: ObservableObject {
         let clamped = max(0, min(time, duration))
         startFrame = AVAudioFramePosition(clamped * sampleRate)
         position = clamped
+        onPosition?(clamped)
         generation += 1
         player.stop()
         if wasPlaying {
@@ -279,6 +284,15 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func configureGraph(format: AVAudioFormat) {
+        if isGraphReady, let connectedFormat, Self.sameFormat(connectedFormat, format) {
+            engine.mainMixerNode.outputVolume = volume
+            balanceMixer.pan = balance
+            if !engine.isRunning {
+                try? engine.start()
+            }
+            return
+        }
+
         if isGraphReady {
             engine.stop()
             engine.disconnectNodeOutput(player)
@@ -298,8 +312,16 @@ final class PlayerEngine: ObservableObject {
             print("engine start error: \(error)")
         }
         isGraphReady = true
+        connectedFormat = format
         engine.mainMixerNode.outputVolume = volume
         balanceMixer.pan = balance
+    }
+
+    private static func sameFormat(_ lhs: AVAudioFormat, _ rhs: AVAudioFormat) -> Bool {
+        lhs.sampleRate == rhs.sampleRate
+            && lhs.channelCount == rhs.channelCount
+            && lhs.commonFormat == rhs.commonFormat
+            && lhs.isInterleaved == rhs.isInterleaved
     }
 
     // MARK: - Loading
@@ -318,6 +340,7 @@ final class PlayerEngine: ObservableObject {
             current = track
             duration = Double(totalFrames) / sampleRate
             position = 0
+            onPosition?(0)
 
             configureGraph(format: audioFile.processingFormat)
             startPlayback()
@@ -361,6 +384,7 @@ final class PlayerEngine: ObservableObject {
         case .one:
             startFrame = 0
             position = 0
+            onPosition?(0)
             startPlayback()
         case .all:
             if queueIndex + 1 < queue.count {
@@ -377,6 +401,7 @@ final class PlayerEngine: ObservableObject {
             } else {
                 isPlaying = false
                 position = duration
+                onPosition?(duration)
                 stopTicker()
                 updateNowPlaying()
             }
@@ -405,7 +430,9 @@ final class PlayerEngine: ObservableObject {
 
         let offset = Double(startFrame) / sampleRate
         let seconds = offset + Double(playerTime.sampleTime) / playerTime.sampleRate
-        position = max(0, min(seconds, duration))
+        let value = max(0, min(seconds, duration))
+        position = value
+        onPosition?(value)
     }
 
     // MARK: - Lock screen

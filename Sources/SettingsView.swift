@@ -6,7 +6,7 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Настройки")
 
             VStack(spacing: 0) {
                 header
@@ -115,12 +115,24 @@ struct SettingsView: View {
                                           ? Theme.pink.opacity(0.24)
                                           : Color.white.opacity(0.05))
                             )
+                            .overlay {
+                                if app.columns == count {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.16), .clear],
+                                                startPoint: .top,
+                                                endPoint: .center
+                                            )
+                                        )
+                                }
+                            }
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(
                                         app.columns == count
                                             ? Theme.pink.opacity(0.48)
-                                            : Color.clear,
+                                            : Color.white.opacity(0.08),
                                         lineWidth: 1
                                     )
                             )

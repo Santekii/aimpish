@@ -2,6 +2,17 @@ import SwiftUI
 
 struct EQView: View {
     @EnvironmentObject private var app: AppState
+
+    var body: some View {
+        EQScreen(app: app, player: app.player)
+    }
+}
+
+/// Observes the audio engine directly: EQ gains, preamp and balance change
+/// many times per second while dragging and must not invalidate other pages.
+private struct EQScreen: View {
+    @ObservedObject var app: AppState
+    @ObservedObject var player: PlayerEngine
     @Environment(\.dismiss) private var dismiss
 
     @State private var showMenu = false
@@ -22,13 +33,13 @@ struct EQView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Эквалайзер")
 
             VStack(spacing: 0) {
                 header
                 preampSection
 
-                EQCurveView()
+                EQCurveView(player: player)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .glass(18)
                     .padding(.horizontal, 16)
@@ -54,8 +65,8 @@ struct EQView: View {
             Button("Создать") {
                 let preset = app.presets.create(
                     name: presetName,
-                    gains: app.player.eqGains,
-                    preamp: app.player.preamp
+                    gains: player.eqGains,
+                    preamp: player.preamp
                 )
                 currentPresetID = preset.id
                 presetName = ""
@@ -72,7 +83,7 @@ struct EQView: View {
                     app.presets.delete(preset)
                 }
                 currentPresetID = nil
-                app.player.resetEQ()
+                player.resetEQ()
             }
             Button("Отмена", role: .cancel) {}
         }
@@ -85,7 +96,7 @@ struct EQView: View {
 
     private func syncPreset() {
         if let match = app.presets.presets.first(where: {
-            $0.gains == app.player.eqGains && abs($0.preamp - app.player.preamp) < 0.01
+            $0.gains == player.eqGains && abs($0.preamp - player.preamp) < 0.01
         }) {
             currentPresetID = match.id
         } else {
@@ -178,8 +189,8 @@ struct EQView: View {
 
                 Slider(
                     value: Binding(
-                        get: { Double(app.player.preamp) },
-                        set: { app.player.setPreamp(Float($0)) }
+                        get: { Double(player.preamp) },
+                        set: { player.setPreamp(Float($0)) }
                     ),
                     in: -15...15
                 )
@@ -200,7 +211,7 @@ struct EQView: View {
     }
 
     private var preampLabel: String {
-        let value = app.player.preamp
+        let value = player.preamp
         let sign = value > 0 ? "+" : ""
         return "\(sign)\(String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")) dB"
     }
@@ -212,8 +223,8 @@ struct EQView: View {
             Toggle(
                 "",
                 isOn: Binding(
-                    get: { app.player.eqEnabled },
-                    set: { app.player.setEQEnabled($0) }
+                    get: { player.eqEnabled },
+                    set: { player.setEQEnabled($0) }
                 )
             )
             .labelsHidden()
@@ -227,8 +238,8 @@ struct EQView: View {
                         .foregroundStyle(Color(hex: 0xD4D4D4))
                     Slider(
                         value: Binding(
-                            get: { Double(app.player.balance) },
-                            set: { app.player.setBalance(Float($0)) }
+                            get: { Double(player.balance) },
+                            set: { player.setBalance(Float($0)) }
                         ),
                         in: -1...1
                     )
@@ -251,7 +262,7 @@ struct EQView: View {
 // MARK: - Curve
 
 struct EQCurveView: View {
-    @EnvironmentObject private var app: AppState
+    @ObservedObject var player: PlayerEngine
 
     private let labels = PlayerEngine.controlLabels
     private let leftInset: CGFloat = 50
@@ -261,71 +272,72 @@ struct EQCurveView: View {
         GeometryReader { geo in
             let n = labels.count
             let height = max(geo.size.height, 1)
-            let plotLeft = leftInset
-            let plotWidth = max(geo.size.width - leftInset - rightInset, 1)
-            let centerX = plotLeft + plotWidth / 2
-            let ys = (0..<n).map { (CGFloat($0) + 0.5) / CGFloat(n) * height }
+            let width = geo.size.width
+            let plotWidth = max(width - leftInset - rightInset, 1)
+            let centerX = leftInset + plotWidth / 2
+            let gains = player.eqGains
 
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.42))
-                    .frame(width: 1, height: height - 8)
-                    .position(x: centerX, y: height / 2)
-
-                Path { path in
-                    for index in 0..<n {
-                        let point = CGPoint(x: x(for: index, centerX: centerX, plotWidth: plotWidth), y: ys[index])
-                        if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                    }
+            Canvas { context, size in
+                let h = max(size.height, 1)
+                let ys = (0..<n).map { (CGFloat($0) + 0.5) / CGFloat(n) * h }
+                let xs = (0..<n).map { index -> CGFloat in
+                    let value = index < gains.count ? CGFloat(gains[index]) / 15 : 0
+                    return centerX + value * (plotWidth / 2)
                 }
-                .stroke(
-                    Theme.pink,
+
+                var axis = Path()
+                axis.move(to: CGPoint(x: centerX, y: 4))
+                axis.addLine(to: CGPoint(x: centerX, y: h - 4))
+                context.stroke(axis, with: .color(Color.white.opacity(0.42)), lineWidth: 1)
+
+                var curve = Path()
+                curve.move(to: CGPoint(x: xs[0], y: ys[0]))
+                for index in 1..<n {
+                    curve.addLine(to: CGPoint(x: xs[index], y: ys[index]))
+                }
+                context.stroke(
+                    curve,
+                    with: .color(Theme.pink),
                     style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
                 )
 
-                ForEach(0..<n, id: \.self) { index in
-                    Text(labels[index])
+                for index in 0..<n {
+                    let freq = Text(labels[index])
                         .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(Color(hex: 0xC9C9C9))
-                        .position(x: 26, y: ys[index])
+                        .foregroundColor(Color(hex: 0xC9C9C9))
+                    context.draw(freq, at: CGPoint(x: 26, y: ys[index]), anchor: .center)
 
-                    Text(gainLabel(index))
+                    let gain = index < gains.count ? gains[index] : 0
+                    let gainText = Text(Self.gainLabel(gain))
                         .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(Color(hex: 0xC9C9C9))
-                        .position(x: geo.size.width - 28, y: ys[index])
+                        .foregroundColor(Color(hex: 0xC9C9C9))
+                    context.draw(gainText, at: CGPoint(x: size.width - 28, y: ys[index]), anchor: .center)
+                }
 
-                    Circle()
-                        .fill(Theme.pink)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.55), lineWidth: 0.7))
-                        .shadow(color: Theme.pink.opacity(0.45), radius: 4)
-                        .position(
-                            x: x(for: index, centerX: centerX, plotWidth: plotWidth),
-                            y: ys[index]
-                        )
+                var dots = context
+                dots.addFilter(.shadow(color: Theme.pink.opacity(0.45), radius: 3))
+                for index in 0..<n {
+                    let rect = CGRect(x: xs[index] - 5, y: ys[index] - 5, width: 10, height: 10)
+                    let circle = Path(ellipseIn: rect)
+                    dots.fill(circle, with: .color(Theme.pink))
+                    dots.stroke(circle, with: .color(Color.white.opacity(0.55)), lineWidth: 0.7)
                 }
             }
-            .frame(width: geo.size.width, height: height, alignment: .topLeading)
+            .frame(width: width, height: height)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         let index = min(n - 1, max(0, Int(value.location.y / height * CGFloat(n))))
                         let fraction = (value.location.x - centerX) / (plotWidth / 2)
-                        let gain = Float(fraction * 15)
-                        app.player.setGain(gain, at: index)
+                        let gain = Float(max(-1, min(1, fraction)) * 15)
+                        player.setGain(gain, at: index)
                     }
             )
         }
     }
 
-    private func x(for index: Int, centerX: CGFloat, plotWidth: CGFloat) -> CGFloat {
-        let gain = CGFloat(app.player.eqGains[index]) / 15
-        return centerX + gain * (plotWidth / 2)
-    }
-
-    private func gainLabel(_ index: Int) -> String {
-        let gain = app.player.eqGains[index]
+    private static func gainLabel(_ gain: Float) -> String {
         if abs(gain) < 0.05 { return "0.0" }
         return String(format: "%+.1f", gain).replacingOccurrences(of: ".", with: ",")
     }
@@ -340,7 +352,7 @@ struct EQPresetPicker: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Пресеты")
 
             VStack(spacing: 0) {
                 HStack {

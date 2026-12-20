@@ -16,7 +16,7 @@ struct AlbumsPageView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Альбомы")
 
             if let album = app.selectedAlbum {
                 AlbumDetailView(album: album) {
@@ -122,9 +122,17 @@ struct AlbumsPageView: View {
                 CoverArt(data: album.artworkData, seed: album.title, radius: 13)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity)
+                    .overlay(CoverSheen(radius: 13))
                     .overlay(
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.10)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
                     )
                     .shadow(color: .black.opacity(0.42), radius: 10, y: 6)
 
@@ -149,6 +157,11 @@ struct AlbumsPageView: View {
             HStack(spacing: 12) {
                 CoverArt(data: album.artworkData, seed: album.title, radius: 10)
                     .frame(width: 48, height: 48)
+                    .overlay(CoverSheen(radius: 10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(album.title)
                         .font(.system(size: 13, weight: .medium))
@@ -208,46 +221,71 @@ struct AlbumDetailView: View {
     let onBack: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18, action: onBack)
-                Text("Альбом")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.pink)
+        ZStack {
+            AmbientBackdrop(data: album.artworkData, seed: album.title, intensity: 0.66)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18, action: onBack)
+                    VStack(spacing: 1) {
+                        Text("Альбом")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.pink)
+                        Text(album.title)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
                     .frame(maxWidth: .infinity)
-                Color.clear.frame(width: 38, height: 38)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
+                    Color.clear.frame(width: 38, height: 38)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            CoverArt(data: album.artworkData, seed: album.title, radius: 18)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
+                CoverArt(data: album.artworkData, seed: album.title, radius: 18)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .overlay(CoverSheen(radius: 18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.36), Color.white.opacity(0.10)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
+                    .padding(.horizontal, 20)
+
+                Spacer(minLength: 14)
+
+                VStack(spacing: 8) {
+                    Text(album.title)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .glass(16)
+
+                    Text(meta)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5)
+                        .glass(12)
+                }
                 .padding(.horizontal, 20)
 
-            Spacer(minLength: 14)
-
-            VStack(spacing: 6) {
-                Text(album.title)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                Text(meta)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Color(hex: 0xA4A4A4))
-                    .lineLimit(1)
+                Spacer(minLength: 26)
             }
-            .padding(.horizontal, 20)
-
-            Spacer(minLength: 26)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

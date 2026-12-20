@@ -60,7 +60,7 @@ struct TagEditorView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            AmbientBackdrop(data: draft.artworkData, seed: draft.title, intensity: 0.42)
 
             VStack(spacing: 0) {
                 header
@@ -141,6 +141,7 @@ struct TagEditorView: View {
             } label: {
                 CoverArt(data: draft.artworkData, seed: draft.title, radius: 14)
                     .frame(width: 100, height: 100)
+                    .overlay(CoverSheen(radius: 14))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(.white.opacity(0.22), lineWidth: 1)
@@ -219,58 +220,45 @@ struct TagEditorView: View {
         )
     }
 
+    @ViewBuilder
     private func tagField(_ field: TagField) -> some View {
         let text = value(of: field)
-        return VStack(alignment: .leading, spacing: 6) {
+        let editable = editing && canEdit
+        let row = HStack(spacing: 10) {
+            Image(systemName: field.symbol)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(.white.opacity(editing ? 0.62 : 0.42))
+                .frame(width: 18)
+
+            if editable {
+                TextField("", text: binding(for: field))
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color(hex: 0xF0F0F0))
+                    .tint(Theme.pink)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            } else {
+                Text(text.isEmpty ? "—" : text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(text.isEmpty ? Color.white.opacity(0.32) : Color(hex: 0xCFCFCF))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 46)
+
+        VStack(alignment: .leading, spacing: 6) {
             Text(field.label)
                 .font(.system(size: 10))
                 .tracking(0.2)
                 .foregroundStyle(editing ? Color(hex: 0x9D9D9D) : Color(hex: 0x8A8A8A))
                 .padding(.leading, 2)
 
-            HStack(spacing: 10) {
-                Image(systemName: field.symbol)
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(.white.opacity(editing ? 0.62 : 0.42))
-                    .frame(width: 18)
-
-                if editing, canEdit {
-                    TextField("", text: binding(for: field))
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color(hex: 0xF0F0F0))
-                        .tint(Theme.pink)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                } else {
-                    Text(text.isEmpty ? "—" : text)
-                        .font(.system(size: 14))
-                        .foregroundStyle(text.isEmpty ? Color.white.opacity(0.32) : Color(hex: 0xCFCFCF))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 46)
-            .background {
-                if editing, canEdit {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.055))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.10), .clear],
-                                        startPoint: .top,
-                                        endPoint: .center
-                                    )
-                                )
-                        )
-                        .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
-                }
+            if editable {
+                row.glass(14, tint: Color.white.opacity(0.05))
+            } else {
+                row
             }
         }
     }
