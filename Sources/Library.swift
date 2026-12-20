@@ -1,0 +1,383 @@
+import Foundation
+import AVFoundation
+import UIKit
+
+@MainActor
+final class Library: ObservableObject {
+    static let defaultPlaylistID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+
+    @Published private(set) var playlists: [Playlist] = []
+    @Published private(set) var defaultTracks: [Track] = []
+    @Published private(set) var customTracks: [UUID: [Track]] = [:]
+
+    private let documents: URL
+    private let musicDir: URL
+    private let playlistsDir: URL
+    private let indexURL: URL
+
+    private let audioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "alac", "flac", "wav", "aif", "aiff", "aifc", "caf", "m4b", "ogg", "opus", "ape"
+    ]
+
+    private struct Index: Codable {
+        var defaultTracks: [Track]
+        var customTracks: [String: [Track]]
+        var playlists: [Playlist]
+    }
+
+    init() {
+        documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        musicDir = documents.appendingPathComponent("Music", isDirectory: true)
+        playlistsDir = documents.appendingPathComponent("Playlists", isDirectory: true)
+        indexURL = documents.appendingPathComponent("library.json")
+
+        try? FileManager.default.createDirectory(at: musicDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: playlistsDir, withIntermediateDirectories: true)
+
+        load()
+        if playlists.isEmpty {
+            playlists = [Playlist(id: Self.defaultPlaylistID, name: "Default", isDefault: true)]
+            save()
+        }
+        rescan()
+    }
+
+    // MARK: - Access
+
+    func tracks(for playlistID: UUID) -> [Track] {
+        playlistID == Self.defaultPlaylistID ? defaultTracks : (customTracks[playlistID] ?? [])
+    }
+
+    var allLocalTracks: [Track] {
+        var result = defaultTracks
+        for playlist in playlists where !playlist.isDefault {
+            result.append(contentsOf: customTracks[playlist.id] ?? [])
+        }
+        return result
+    }
+
+    func playlist(_ id: UUID) -> Playlist? {
+        playlists.first { $0.id == id }
+    }
+
+    func folder(for playlistID: UUID) -> URL {
+        playlistID == Self.defaultPlaylistID
+            ? musicDir
+            : playlistsDir.appendingPathComponent(playlistID.uuidString, isDirectory: true)
+    }
+
+    // MARK: - Import
+
+    func importFiles(_ urls: [URL], into playlistID: UUID) {
+        let folder = folder(for: playlistID)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            guard audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
+
+            let destination = uniqueDestination(for: url.lastPathComponent, in: folder)
+            do {
+                try FileManager.default.copyItem(at: url, to: destination)
+                let track = makeTrack(for: destination)
+                append(track, to: playlistID)
+            } catch {
+                print("import failed for \(url.lastPathComponent): \(error)")
+            }
+        }
+        save()
+    }
+
+    private func append(_ track: Track, to playlistID: UUID) {
+        if playlistID == Self.defaultPlaylistID {
+            defaultTracks.append(track)
+        } else {
+            customTracks[playlistID, default: []].append(track)
+        }
+    }
+
+    // MARK: - Mutations
+
+    func remove(_ track: Track, from playlistID: UUID) {
+        if let url = track.url {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if playlistID == Self.defaultPlaylistID {
+            defaultTracks.removeAll { $0.id == track.id }
+        } else {
+            customTracks[playlistID]?.removeAll { $0.id == track.id }
+        }
+        save()
+    }
+
+    func remove(_ track: Track) {
+        if let url = track.url {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if defaultTracks.contains(where: { $0.id == track.id }) {
+            defaultTracks.removeAll { $0.id == track.id }
+        }
+        for key in customTracks.keys {
+            customTracks[key]?.removeAll { $0.id == track.id }
+        }
+        save()
+    }
+
+    func clear(_ playlistID: UUID) {
+        for track in tracks(for: playlistID) {
+            if let url = track.url {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        if playlistID == Self.defaultPlaylistID {
+            defaultTracks = []
+        } else {
+            customTracks[playlistID] = []
+        }
+        save()
+    }
+
+    func updateTrack(_ updated: Track) {
+        for index in defaultTracks.indices where defaultTracks[index].id == updated.id {
+            defaultTracks[index] = updated
+        }
+        for key in customTracks.keys {
+            guard var list = customTracks[key] else { continue }
+            for index in list.indices where list[index].id == updated.id {
+                list[index] = updated
+            }
+            customTracks[key] = list
+        }
+        save()
+
+        if updated.source == .local, let url = updated.url,
+           url.pathExtension.lowercased() == "mp3" {
+            TagWriter.write(updated, to: url)
+        }
+    }
+
+    @discardableResult
+    func createPlaylist() -> Playlist {
+        let number = playlists.filter { !$0.isDefault }.count + 1
+        var name = "Плейлист \(number)"
+        while playlists.contains(where: { $0.name == name }) {
+            name += " "
+        }
+        let playlist = Playlist(id: UUID(), name: name, isDefault: false)
+        playlists.append(playlist)
+        customTracks[playlist.id] = []
+        try? FileManager.default.createDirectory(
+            at: folder(for: playlist.id),
+            withIntermediateDirectories: true
+        )
+        save()
+        return playlist
+    }
+
+    func deletePlaylist(_ playlist: Playlist) {
+        guard !playlist.isDefault else { return }
+        if let tracks = customTracks[playlist.id] {
+            for track in tracks {
+                if let url = track.url {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        }
+        try? FileManager.default.removeItem(at: folder(for: playlist.id))
+        customTracks[playlist.id] = nil
+        playlists.removeAll { $0.id == playlist.id }
+        save()
+    }
+
+    func rescan() {
+        scan(folder: musicDir, into: Self.defaultPlaylistID)
+        for playlist in playlists where !playlist.isDefault {
+            scan(folder: folder(for: playlist.id), into: playlist.id)
+        }
+        save()
+    }
+
+    private func scan(folder: URL, into playlistID: UUID) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.fileSizeKey]
+        )) ?? []
+
+        let audio = files.filter { audioExtensions.contains($0.pathExtension.lowercased()) }
+        var known = Set(tracks(for: playlistID).compactMap { $0.url?.path })
+
+        for file in audio where !known.contains(file.path) {
+            append(makeTrack(for: file), to: playlistID)
+            known.insert(file.path)
+        }
+
+        let existing = Set(audio.map { $0.path })
+        if playlistID == Self.defaultPlaylistID {
+            defaultTracks.removeAll { track in
+                guard let path = track.url?.path else { return false }
+                return !existing.contains(path)
+            }
+        } else if var list = customTracks[playlistID] {
+            list.removeAll { track in
+                guard let path = track.url?.path else { return false }
+                return !existing.contains(path)
+            }
+            customTracks[playlistID] = list
+        }
+    }
+
+    // MARK: - Files
+
+    private func uniqueDestination(for name: String, in folder: URL) -> URL {
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var candidate = folder.appendingPathComponent(name)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let newName = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
+            candidate = folder.appendingPathComponent(newName)
+            counter += 1
+        }
+        return candidate
+    }
+
+    // MARK: - Metadata
+
+    func makeTrack(for url: URL) -> Track {
+        let asset = AVURLAsset(url: url)
+        let metadata = asset.commonMetadata
+
+        var title = metadata.first { $0.commonKey == .commonKeyTitle }?.stringValue ?? ""
+        var artist = metadata.first { $0.commonKey == .commonKeyArtist }?.stringValue ?? ""
+        var album = metadata.first { $0.commonKey == .commonKeyAlbumName }?.stringValue ?? ""
+        if title.isEmpty { title = url.deletingPathExtension().lastPathComponent }
+        if artist.isEmpty { artist = guessArtist(from: title) }
+        if artist.isEmpty { artist = guessArtist(from: url.lastPathComponent) }
+
+        let format = url.pathExtension.uppercased()
+        let artwork = metadata.first { $0.commonKey == .commonKeyArtwork }?.dataValue
+
+        var sampleRate = 0
+        var channels = 2
+        var duration = 0.0
+        var bitrate = 0
+
+        if let file = try? AVAudioFile(forReading: url) {
+            sampleRate = Int(file.processingFormat.sampleRate)
+            channels = Int(file.processingFormat.channelCount)
+            duration = Double(file.length) / max(file.processingFormat.sampleRate, 1)
+        } else {
+            let seconds = CMTimeGetSeconds(asset.duration)
+            if seconds.isFinite { duration = seconds }
+        }
+
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        if duration > 0, size > 0 {
+            bitrate = Int((Double(size) * 8 / duration / 1000).rounded())
+        }
+
+        return Track(
+            source: .local,
+            url: url,
+            title: title,
+            artist: artist,
+            album: album,
+            albumArtist: text(in: asset, ids: ["TPE2", "aART"]) ?? artist,
+            genre: text(in: asset, ids: ["TCON", "©gen"]),
+            composer: text(in: asset, ids: ["TCOM", "©wrt"]),
+            comment: text(in: asset, ids: ["COMM", "©cmt"]),
+            year: year(in: asset),
+            trackNumber: number(in: asset, ids: ["TRCK", "trkn"]),
+            discNumber: number(in: asset, ids: ["TPOS", "disk"]),
+            duration: duration,
+            format: format,
+            sampleRate: sampleRate,
+            bitrate: bitrate,
+            channels: channels,
+            fileSize: size,
+            isDRM: false,
+            artworkData: artwork
+        )
+    }
+
+    private func text(in asset: AVAsset, ids: [String]) -> String? {
+        for item in asset.metadata {
+            guard let identifier = item.identifier?.rawValue else { continue }
+            guard ids.contains(where: { identifier.hasSuffix($0) }) else { continue }
+            if let value = item.stringValue, !value.isEmpty { return value }
+            if let value = item.numberValue { return value.stringValue }
+        }
+        return nil
+    }
+
+    private func number(in asset: AVAsset, ids: [String]) -> Int? {
+        if let raw = text(in: asset, ids: ids) {
+            let head = raw.split(separator: "/").first.map(String.init) ?? raw
+            return Int(head.trimmingCharacters(in: .whitespaces))
+        }
+        for item in asset.metadata {
+            guard let identifier = item.identifier?.rawValue,
+                  ids.contains(where: { identifier.hasSuffix($0) }) else { continue }
+            if let value = item.numberValue { return value.intValue }
+        }
+        return nil
+    }
+
+    private func year(in asset: AVAsset) -> Int? {
+        guard let raw = text(in: asset, ids: ["TDRC", "TYER", "©day"]) else { return nil }
+        let digits = raw.prefix(4)
+        return Int(digits)
+    }
+
+    private func guessArtist(from value: String) -> String {
+        let cleaned = value
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: ".mp3", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: ".flac", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: ".m4a", with: "", options: .caseInsensitive)
+        let separators = [" - ", " – ", " — "]
+        for separator in separators {
+            if let range = cleaned.range(of: separator) {
+                let candidate = cleaned[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+                if !candidate.isEmpty { return String(candidate) }
+            }
+        }
+        return ""
+    }
+
+    // MARK: - Persistence
+
+    private func load() {
+        guard let data = try? Data(contentsOf: indexURL),
+              let index = try? JSONDecoder().decode(Index.self, from: data) else {
+            return
+        }
+        playlists = index.playlists
+        defaultTracks = index.defaultTracks.filter { track in
+            guard let url = track.url else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        customTracks = Dictionary(
+            uniqueKeysWithValues: index.customTracks.compactMap { key, list in
+                guard let id = UUID(uuidString: key) else { return nil }
+                let alive = list.filter { track in
+                    guard let url = track.url else { return false }
+                    return FileManager.default.fileExists(atPath: url.path)
+                }
+                return (id, alive)
+            }
+        )
+    }
+
+    private func save() {
+        let index = Index(
+            defaultTracks: defaultTracks,
+            customTracks: Dictionary(uniqueKeysWithValues: customTracks.map { ($0.key.uuidString, $0.value) }),
+            playlists: playlists
+        )
+        guard let data = try? JSONEncoder().encode(index) else { return }
+        try? data.write(to: indexURL, options: .atomic)
+    }
+}

@@ -1,0 +1,594 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+private enum TrackSort: String, CaseIterable {
+    case index = "По порядку"
+    case title = "По названию"
+    case artist = "По исполнителю"
+}
+
+struct MusicPageView: View {
+    @EnvironmentObject private var app: AppState
+
+    @State private var query = ""
+    @State private var searchOpen = false
+    @State private var selectionMode = false
+    @State private var selected = Set<UUID>()
+    @State private var confirmDelete = false
+    @State private var showImporter = false
+    @State private var showMenu = false
+    @State private var sort: TrackSort = .index
+    @FocusState private var searchFocused: Bool
+
+    private var isApple: Bool { app.isApplePlaylist }
+    private var isAlbum: Bool { app.selectedAlbum != nil }
+    private var showFAB: Bool { !isApple && !isAlbum }
+
+    private var playlistID: UUID? {
+        if case .local(let id) = app.selection, !isAlbum { return id }
+        return nil
+    }
+
+    private var tracks: [Track] {
+        var list = app.playlistTracks
+        if searchOpen, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            let q = query.trimmingCharacters(in: .whitespaces)
+            list = list.filter {
+                $0.title.localizedCaseInsensitiveContains(q)
+                    || $0.artist.localizedCaseInsensitiveContains(q)
+                    || $0.album.localizedCaseInsensitiveContains(q)
+            }
+        }
+        switch sort {
+        case .index:
+            break
+        case .title:
+            list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .artist:
+            list.sort { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+        }
+        return list
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Theme.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                header
+                if searchOpen { searchField }
+                content
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 30)
+                            .onEnded { value in
+                                handlePageSwipe(value)
+                            }
+                    )
+            }
+
+            if showMenu {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { showMenu = false }
+                headerMenu
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 52)
+                    .padding(.trailing, 12)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if showFAB {
+                Button { showImporter = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 54, height: 54)
+                        .glassCircle()
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 22)
+                .padding(.bottom, 89)
+            }
+        }
+        .overlay(alignment: .bottom) { bottomPanel }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result, let playlistID {
+                app.library.importFiles(urls, into: playlistID)
+            }
+        }
+        .alert("Удалить выбранные треки?", isPresented: $confirmDelete) {
+            Button("Удалить", role: .destructive) {
+                for id in selected {
+                    if let track = app.playlistTracks.first(where: { $0.id == id }), track.source == .local {
+                        app.library.remove(track)
+                    }
+                }
+                selected.removeAll()
+                selectionMode = false
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Файлы будут удалены с устройства.")
+        }
+        .onChange(of: app.playlistTracks.map { $0.id }) { _ in
+            selected = selected.intersection(Set(app.playlistTracks.map { $0.id }))
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 8) {
+            GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
+                app.showPlayerMenu = false
+                app.page = 0
+            }
+
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                Text(stats)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Color(hex: 0xC9C9C9))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 3)
+
+            if isAlbum {
+                GlassIconButton(symbol: "door.left.hand.open", size: 38, iconSize: 18) {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        app.exitAlbum()
+                    }
+                }
+            } else if isApple {
+                Color.clear.frame(width: 38, height: 38)
+            } else {
+                GlassIconButton(symbol: "ellipsis", size: 38, iconSize: 18) {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showMenu.toggle()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+    }
+
+    private var title: String {
+        app.playlistTitle
+    }
+
+    private var stats: String {
+        if let album = app.selectedAlbum {
+            let artist = album.artist.isEmpty ? "—" : album.artist
+            return "\(artist) · \(album.countText)"
+        }
+        return app.playlistStats
+    }
+
+    private var headerMenu: some View {
+        VStack(spacing: 0) {
+            ForEach([TrackSort.index, .title, .artist], id: \.self) { option in
+                Button {
+                    sort = option
+                    showMenu = false
+                } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: sort == option ? "checkmark" : "arrow.up.arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 20)
+                        Text(option.rawValue)
+                            .font(.system(size: 13))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.white.opacity(0.94))
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 4)
+
+            menuButton(symbol: "square.and.arrow.down", title: "Импорт файлов") {
+                showMenu = false
+                showImporter = true
+            }
+            menuButton(symbol: "arrow.clockwise", title: "Пересканировать") {
+                showMenu = false
+                app.library.rescan()
+            }
+        }
+        .padding(6)
+        .frame(width: 220)
+        .glass(18)
+    }
+
+    private func menuButton(symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 13))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white.opacity(0.94))
+            .padding(.horizontal, 10)
+            .frame(height: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+            TextField("Поиск", text: $query)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .glass(13)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - Content
+
+    @ViewBuilder
+    private var content: some View {
+        if isApple, !app.apple.authorized {
+            permissionState
+        } else if tracks.isEmpty {
+            emptyState
+        } else {
+            ScrollView(showsIndicators: false) {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        trackRow(index: index, track: track)
+                    }
+                }
+                .padding(.bottom, 186)
+            }
+        }
+    }
+
+    private func trackRow(index: Int, track: Track) -> some View {
+        let playing = app.current?.id == track.id
+        return Button {
+            if selectionMode {
+                if track.source == .local {
+                    if selected.contains(track.id) { selected.remove(track.id) }
+                    else { selected.insert(track.id) }
+                }
+            } else {
+                app.play(track, queue: tracks)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if selectionMode {
+                    Image(systemName: selected.contains(track.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(track.source == .local ? Theme.pink : Color.white.opacity(0.25))
+                        .frame(width: 28)
+                } else {
+                    Text("\(index + 1).")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(playing ? Theme.pink : Color(hex: 0x8F8F8F))
+                        .frame(width: 28, alignment: .trailing)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rowTitle(track))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(hex: 0xECECEC))
+                        .lineLimit(1)
+                    Text(track.technicalLine)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Color(hex: 0x7D7D7D))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(track.duration.clock)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Color(hex: 0xB0B0B0))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 62)
+            .background(playing ? Theme.pink.opacity(0.10) : Color.clear)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func rowTitle(_ track: Track) -> String {
+        guard !track.artist.isEmpty else { return track.title }
+        return track.source == .appleMusic
+            ? "\(track.artist) — \(track.title)"
+            : "\(track.artist) - \(track.title)"
+    }
+
+    private var permissionState: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "music.note.list")
+                .font(.system(size: 42, weight: .light))
+                .foregroundStyle(Theme.pink)
+            Text("Нужен доступ к медиатеке")
+                .font(.system(size: 16, weight: .semibold))
+            Text("Он появится в списке «Песни» приложения «Музыка» — включая треки, добавленные по «+».")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(hex: 0x9A9A9A))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Button("Разрешить доступ") {
+                app.apple.requestAccess()
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .frame(height: 44)
+            .glass(14)
+            .buttonStyle(.plain)
+            Spacer()
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: isApple ? "music.note.list" : "music.note")
+                .font(.system(size: 42, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.35))
+            Text(isApple ? "В медиатеке пусто" : "Здесь пока пусто")
+                .font(.system(size: 16, weight: .semibold))
+            Text(isApple
+                 ? "Добавьте музыку в приложении «Музыка» — треки появятся здесь."
+                 : "Нажмите «+», чтобы добавить аудиофайлы.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(hex: 0x9A9A9A))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 30)
+            Spacer()
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Bottom slab
+
+    private var bottomPanel: some View {
+        VStack(spacing: 0) {
+            if selectionMode {
+                HStack {
+                    Button("Удалить (\(selected.count))") {
+                        confirmDelete = true
+                    }
+                    .disabled(selected.isEmpty)
+                    .opacity(selected.isEmpty ? 0.45 : 1)
+
+                    Spacer()
+
+                    Button("Отмена") {
+                        selectionMode = false
+                        selected.removeAll()
+                    }
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .frame(height: 48)
+            } else {
+                HStack(spacing: 24) {
+                    Spacer()
+                    if !isApple {
+                        Button {
+                            selectionMode = true
+                            searchOpen = false
+                            query = ""
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 19, weight: .regular))
+                                .frame(width: 34, height: 40)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            searchOpen.toggle()
+                        }
+                        if searchOpen {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                searchFocused = true
+                            }
+                        } else {
+                            query = ""
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 19, weight: .medium))
+                            .frame(width: 34, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .frame(height: 48)
+            }
+
+            HStack(spacing: 10) {
+                Text(miniTitle)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { app.page = 0 }
+
+                HStack(spacing: 14) {
+                    Button { app.previous() } label: {
+                        Image(systemName: "backward.end")
+                            .font(.system(size: 18, weight: .medium))
+                    }
+                    Button { app.togglePlayPause() } label: {
+                        Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 22, weight: .medium))
+                    }
+                    Button { app.next() } label: {
+                        Image(systemName: "forward.end")
+                            .font(.system(size: 18, weight: .medium))
+                    }
+                }
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 50)
+        }
+        .padding(.bottom, 18)
+        .background {
+            PlaylistPanelBackground(notched: showFAB, tint: panelTint)
+                .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    private var panelTint: Color {
+        if let data = app.current?.artworkData, let image = UIImage(data: data) {
+            return Color(uiColor: averageColor(of: image))
+        }
+        return Color(hex: 0xE08FB4)
+    }
+
+    private var miniTitle: String {
+        guard let track = app.current else { return "Ничего не играет" }
+        return track.artist.isEmpty ? track.title : "\(track.artist) — \(track.title)"
+    }
+
+    // MARK: - Swipes
+
+    private func handlePageSwipe(_ value: DragGesture.Value) {
+        let dx = value.translation.width
+        let dy = value.translation.height
+        guard abs(dx) > abs(dy) * 1.4, abs(dx) > 50 else { return }
+        app.showPlayerMenu = false
+        app.showMenu = false
+        if dx < 0 {
+            if app.page == 1 { app.page = 2 }
+        } else {
+            if app.page > 0 { app.page -= 1 }
+        }
+    }
+}
+
+// MARK: - Panel background
+
+struct PlaylistPanelBackground: View {
+    var notched: Bool
+    var tint: Color
+
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                Color.clear
+                    .glassEffect(
+                        nativeGlass(tint: tint.opacity(0.42)),
+                        in: TopRoundedRectangle(radius: 24)
+                    )
+            } else {
+                TopRoundedRectangle(radius: 24)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        TopRoundedRectangle(radius: 24)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.28),
+                                        Color.white.opacity(0.05),
+                                        tint.opacity(0.30)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    )
+                    .overlay(
+                        TopRoundedRectangle(radius: 24)
+                            .fill(tint.opacity(0.24))
+                    )
+                    .overlay(
+                        TopRoundedRectangle(radius: 24)
+                            .stroke(Color.white.opacity(0.30), lineWidth: 1)
+                    )
+            }
+        }
+        .mask {
+            if notched {
+                NotchedPanel(notchX: 49, notchRadius: 37)
+                    .fill(Color.black, style: FillStyle(eoFill: true, antialiased: true))
+            } else {
+                TopRoundedRectangle(radius: 24).fill(Color.black)
+            }
+        }
+    }
+}
+
+func averageColor(of image: UIImage) -> UIColor {
+    guard let cg = image.cgImage else { return UIColor(red: 0.88, green: 0.56, blue: 0.70, alpha: 1) }
+    let fallback = UIColor(red: 0.88, green: 0.56, blue: 0.70, alpha: 1)
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let drawn = pixel.withUnsafeMutableBytes { raw -> Bool in
+        guard let context = CGContext(
+            data: raw.baseAddress,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return true
+    }
+    guard drawn else { return fallback }
+    return UIColor(
+        red: CGFloat(pixel[0]) / 255,
+        green: CGFloat(pixel[1]) / 255,
+        blue: CGFloat(pixel[2]) / 255,
+        alpha: 1
+    )
+}

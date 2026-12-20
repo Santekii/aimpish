@@ -1,0 +1,138 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var app: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                header
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Экспериментальное")
+                            .font(.system(size: 10))
+                            .tracking(0.6)
+                            .textCase(.uppercase)
+                            .foregroundStyle(Color(hex: 0x7F7F7F))
+                            .padding(.horizontal, 18)
+                            .padding(.top, 20)
+                            .padding(.bottom, 8)
+
+                        promaxCard
+
+                        if app.promax {
+                            columnsCard
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+
+                        Text("Параметр «Плиток в ряду» появляется только при включённом AppleProMaxMode.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color(hex: 0x6F6F6F))
+                            .lineSpacing(4)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 14)
+
+                        Spacer(minLength: 30)
+                    }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: app.promax)
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("Настройки")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.white)
+            HStack {
+                GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
+                    dismiss()
+                }
+                Spacer()
+                Color.clear.frame(width: 38, height: 38)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 58)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+        }
+    }
+
+    private var promaxCard: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AppleProMaxMode")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.white)
+                Text("Плитка обложки, альбомы сеткой, liquid glass на панелях")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(hex: 0x8F8F8F))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Toggle("", isOn: $app.promax)
+                .labelsHidden()
+                .tint(Theme.pink)
+        }
+        .padding(14)
+        .glass(16)
+        .padding(.horizontal, 16)
+    }
+
+    private var columnsCard: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text("Плиток в ряду")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(hex: 0xD8D8D8))
+                Spacer()
+                Text("\(app.columns)")
+                    .font(.system(size: 12.5).monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 4)
+
+            HStack(spacing: 6) {
+                ForEach(1...4, id: \.self) { count in
+                    Button {
+                        app.columns = count
+                    } label: {
+                        Text("\(count)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(app.columns == count ? .white : Color(hex: 0xCFCFCF))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(app.columns == count
+                                          ? Theme.pink.opacity(0.24)
+                                          : Color.white.opacity(0.05))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(
+                                        app.columns == count
+                                            ? Theme.pink.opacity(0.48)
+                                            : Color.clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 13)
+        .glass(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+}

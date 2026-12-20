@@ -1,0 +1,543 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LyricsView: View {
+    @EnvironmentObject private var app: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var query = ""
+    @State private var candidates: [LyricsCandidate] = []
+    @State private var searching = false
+    @State private var hasSearched = false
+    @State private var showSearchOverride = false
+    @State private var showPaste = false
+    @State private var pasteText = ""
+    @State private var showImporter = false
+    @State private var errorText: String?
+    @State private var localEQ = false
+    @State private var localTempo = false
+    @State private var lastScrolledIndex = -2
+
+    private var track: Track? { app.lyricsTrack ?? app.current }
+    private var doc: LyricsDoc? {
+        guard let track else { return nil }
+        return app.lyrics.doc(for: track)
+    }
+    private var showSearch: Bool { doc == nil || showSearchOverride }
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+
+            if let track {
+                VStack(spacing: 0) {
+                    header
+                    if showSearch {
+                        searchContent(track)
+                    } else if let doc {
+                        lyricsContent(track, doc: doc)
+                    }
+                }
+            } else {
+                header
+                Spacer()
+            }
+        }
+        .onAppear { prepare() }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.plainText, UTType(filenameExtension: "lrc") ?? .plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                attachText(text, source: "ФАЙЛ")
+            } else if let data = try? Data(contentsOf: url),
+                      let text = String(data: data, encoding: .utf16) {
+                attachText(text, source: "ФАЙЛ")
+            }
+        }
+        .sheet(isPresented: $showPaste) { pasteSheet }
+        .fullScreenCover(isPresented: $localEQ) {
+            EQView().environmentObject(app)
+        }
+        .sheet(isPresented: $localTempo) {
+            TempoPitchView()
+                .environmentObject(app)
+                .preferredColorScheme(.dark)
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        ZStack {
+            Text("Текст песни")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.white)
+
+            HStack {
+                GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
+                    dismiss()
+                }
+                Spacer()
+                if doc != nil {
+                    GlassIconButton(
+                        symbol: showSearchOverride ? "xmark" : "magnifyingglass",
+                        size: 38,
+                        iconSize: 17
+                    ) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showSearchOverride.toggle()
+                        }
+                        if showSearchOverride {
+                            query = ""
+                            candidates = []
+                            hasSearched = false
+                        }
+                    }
+                } else {
+                    Color.clear.frame(width: 38, height: 38)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 58)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+        }
+    }
+
+    // MARK: - Track row
+
+    private func trackRow(_ track: Track) -> some View {
+        HStack(spacing: 10) {
+            CoverArt(data: track.artworkData, seed: track.title, radius: 10)
+                .frame(width: 56, height: 56)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(.white.opacity(0.2), lineWidth: 1)
+                )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.displayTitle)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xF0F0F0))
+                    .lineLimit(1)
+                Text(subtitle(track))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0x8F8F8F))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button { localEQ = true } label: {
+                Text("EQ")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 32)
+                    .glass(10)
+            }
+            .buttonStyle(.plain)
+
+            Button { localTempo = true } label: {
+                Text("\(rateText(app.player.rate)) / \(pitchText(app.player.pitchSemitones))")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(height: 32)
+                    .glass(10)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+    }
+
+    private func subtitle(_ track: Track) -> String {
+        let format = track.format.isEmpty ? "AUDIO" : track.format
+        let place = track.source == .appleMusic ? "Apple Music" : "локальный файл"
+        return "\(track.duration.clock) · \(format) · \(place)"
+    }
+
+    // MARK: - Lyrics display
+
+    private func lyricsContent(_ track: Track, doc: LyricsDoc) -> some View {
+        let currentIndex = app.lyricLineIndex(for: doc)
+        return VStack(spacing: 0) {
+            trackRow(track)
+            if doc.synced {
+                offsetRow
+            }
+            lyricsScroll(doc, currentIndex: currentIndex)
+        }
+    }
+
+    private var offsetRow: some View {
+        HStack(spacing: 12) {
+            Button("−0,5 с") { app.lyricsOffset -= 0.5 }
+            Text(offsetLabel)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Theme.dim)
+                .frame(minWidth: 58)
+            Button("+0,5 с") { app.lyricsOffset += 0.5 }
+            if abs(app.lyricsOffset) > 0.001 {
+                Button("Сброс") { app.lyricsOffset = 0 }
+                    .foregroundStyle(Theme.pink)
+            }
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(.white.opacity(0.82))
+        .buttonStyle(.plain)
+        .padding(.top, 10)
+    }
+
+    private var offsetLabel: String {
+        let sign = app.lyricsOffset > 0 ? "+" : ""
+        return "\(sign)\(String(format: "%.1f", app.lyricsOffset).replacingOccurrences(of: ".", with: ",")) с"
+    }
+
+    private func lyricsScroll(_ doc: LyricsDoc, currentIndex: Int) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(doc.lines.enumerated()), id: \.offset) { index, line in
+                        Button {
+                            if let time = line.time {
+                                app.seek(to: max(0, time - app.lyricsOffset))
+                            }
+                        } label: {
+                            Text(line.text)
+                                .font(.system(size: 16, weight: index == currentIndex ? .bold : .regular))
+                                .foregroundStyle(index == currentIndex ? Color.white : Color.white.opacity(0.52))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .multilineTextAlignment(.leading)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(index)
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 22)
+                .padding(.bottom, 180)
+            }
+            .onAppear {
+                lastScrolledIndex = currentIndex
+                DispatchQueue.main.async {
+                    proxy.scrollTo(max(0, currentIndex), anchor: .center)
+                }
+            }
+            .onChange(of: currentIndex) { value in
+                guard value != lastScrolledIndex else { return }
+                lastScrolledIndex = value
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(max(0, value), anchor: .center)
+                }
+            }
+        }
+    }
+
+    // MARK: - Search
+
+    private func searchContent(_ track: Track) -> some View {
+        VStack(spacing: 0) {
+            trackRow(track)
+            searchField
+            sectionLabel
+
+            if searching {
+                VStack(spacing: 10) {
+                    ProgressView().tint(Theme.pink)
+                    Text("Ищем текст…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.dim)
+                }
+                .padding(.top, 34)
+                Spacer()
+            } else if candidates.isEmpty {
+                VStack(spacing: 8) {
+                    if let errorText {
+                        Text(errorText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.pink)
+                    }
+                    Text("Попробуйте запрос «Исполнитель - Название»\nили добавьте текст вручную.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.dim)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+                }
+                .padding(.top, 34)
+                Spacer()
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 8) {
+                        ForEach(candidates) { candidate in
+                            candidateRow(candidate)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 18)
+                }
+            }
+
+            bottomBar
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color(hex: 0x9A9A9A))
+            TextField("Поиск в Genius: название, исполнитель", text: $query)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .tint(Theme.pink)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit {
+                    Task { await runSearch(query) }
+                }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(height: 44)
+        .glass(14)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+    }
+
+    private var sectionLabel: some View {
+        Group {
+            if searching {
+                Text("ПОИСК…")
+            } else if hasSearched, candidates.isEmpty {
+                Text("НИЧЕГО НЕ НАЙДЕНО · ВЫБЕРИТЕ ДРУГОЙ ЗАПРОС")
+            } else if candidates.isEmpty {
+                Text("АВТОПОИСК…")
+            } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("АВТОПОИСК НЕ НАШЁЛ · ВЫБЕРИТЕ ВАРИАНТ")
+            } else {
+                Text("РЕЗУЛЬТАТЫ · ВЫБЕРИТЕ ВАРИАНТ")
+            }
+        }
+        .font(.system(size: 10))
+        .tracking(0.6)
+        .foregroundStyle(Color(hex: 0x7F7F7F))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+
+    private func candidateRow(_ candidate: LyricsCandidate) -> some View {
+        Button {
+            select(candidate)
+        } label: {
+            HStack(spacing: 10) {
+                Text(candidate.source.uppercased())
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Theme.pink)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Theme.pink.opacity(0.45), lineWidth: 1)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(candidate.artist.isEmpty
+                         ? candidate.title
+                         : "\(candidate.artist) — \(candidate.title)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xF0F0F0))
+                        .lineLimit(1)
+                    Text(candidate.note)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color(hex: 0x8A8A8A))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if let duration = candidate.duration, duration > 0 {
+                    Text(duration.clock)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Color(hex: 0xA0A0A0))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            barButton(symbol: "folder", title: "Из файлов") {
+                showImporter = true
+            }
+            barButton(symbol: "doc.on.clipboard", title: "Вставить текст") {
+                pasteText = ""
+                showPaste = true
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+    }
+
+    private func barButton(symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12.5))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .glass(14, interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Paste sheet
+
+    private var pasteSheet: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack {
+                    Text("Вставить текст")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Отмена") { showPaste = false }
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button("Сохранить") {
+                        attachText(pasteText, source: "ВРУЧНУЮ")
+                    }
+                    .foregroundStyle(Theme.pink)
+                    .fontWeight(.semibold)
+                    .disabled(pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .font(.system(size: 14))
+
+                TextEditor(text: $pasteText)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .tint(Theme.pink)
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.white.opacity(0.06))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                    )
+
+                Text("Можно вставить обычный текст или LRC с таймкодами [mm:ss.xx] — тогда строки будут подсвечиваться синхронно.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(hex: 0x7F7F7F))
+                    .lineSpacing(3)
+            }
+            .padding(16)
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.large])
+    }
+
+    // MARK: - Actions
+
+    private func prepare() {
+        guard let track else { return }
+        if doc != nil { return }
+        Task { @MainActor in
+            if let local = await app.lyrics.resolve(for: track, allowNetwork: false) {
+                _ = local
+                if app.current?.identity == track.identity {
+                    app.refreshActiveLyrics()
+                }
+                return
+            }
+            await runSearch("")
+        }
+    }
+
+    private func runSearch(_ text: String) async {
+        guard let track else { return }
+        searching = true
+        hasSearched = false
+        errorText = nil
+        let result = await app.lyrics.search(query: text, for: track)
+        candidates = result
+        searching = false
+        hasSearched = true
+    }
+
+    private func select(_ candidate: LyricsCandidate) {
+        guard let track else { return }
+        searching = true
+        errorText = nil
+        Task { @MainActor in
+            if let resolved = await app.lyrics.resolve(candidate: candidate) {
+                app.lyrics.attach(resolved, to: track)
+                if app.current?.identity == track.identity {
+                    app.refreshActiveLyrics()
+                }
+                candidates = []
+                query = ""
+                hasSearched = false
+                showSearchOverride = false
+            } else {
+                errorText = "Не удалось получить текст с этой страницы"
+            }
+            searching = false
+        }
+    }
+
+    private func attachText(_ text: String, source: String) {
+        guard let track else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        app.lyrics.attach(raw: text, source: source, to: track)
+        if app.current?.identity == track.identity {
+            app.refreshActiveLyrics()
+        }
+        showSearchOverride = false
+        showPaste = false
+        pasteText = ""
+        candidates = []
+        hasSearched = false
+    }
+}

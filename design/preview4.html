@@ -1,0 +1,1063 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aimpish · UI v4 — liquid glass</title>
+<style>
+  :root{
+    --bg:#070707; --text:#ececec; --dim:#8d8d8d;
+    --pink:#e9a9c4; --pink2:#c9789c;
+    --cover:linear-gradient(150deg,#f7c9dd 0%,#e08fb4 42%,#8e4f6e 100%);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-font-smoothing:antialiased}
+  body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:32px 24px 60px}
+  .head{margin-bottom:22px}
+  .head h1{font-size:16px;font-weight:650}
+  .head p{font-size:11.5px;color:var(--dim);margin-top:5px;line-height:1.55}
+  .stage{display:flex;gap:30px;flex-wrap:wrap;align-items:flex-start;max-width:1290px}
+  .col{display:flex;flex-direction:column;gap:9px}
+  .cap{font-size:10.5px;color:var(--dim);letter-spacing:.5px;text-transform:uppercase;padding-left:3px}
+
+  .phone{position:relative;width:375px;height:812px;background:#000;border:9px solid #000;border-radius:44px;overflow:hidden;display:flex;flex-direction:column}
+  .island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:106px;height:27px;background:#000;border-radius:18px;z-index:20}
+  .status{height:44px;flex:0 0 44px;display:flex;align-items:center;justify-content:space-between;padding:14px 22px 0;font-size:11.5px;font-weight:600;color:#fff;z-index:30}
+  .status .right{display:flex;align-items:center;gap:5px}
+  .bar{width:3px;border-radius:1px;background:#fff}
+  .bar.b1{height:4px}.bar.b2{height:6px}.bar.b3{height:8px}
+  .bat{width:19px;height:9px;border:1px solid rgba(255,255,255,.45);border-radius:2px;position:relative}
+  .bat::after{content:"";position:absolute;left:1.5px;top:1.5px;bottom:1.5px;width:10px;background:#fff;border-radius:1px}
+  .home{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:132px;height:5px;border-radius:3px;background:rgba(255,255,255,.4);z-index:30}
+
+  /* ---------- liquid glass ---------- */
+  .glass{
+    background:linear-gradient(180deg,rgba(255,255,255,.20),rgba(255,255,255,.07) 55%,rgba(255,255,255,.10));
+    backdrop-filter:blur(26px) saturate(190%);
+    -webkit-backdrop-filter:blur(26px) saturate(190%);
+    border:1px solid rgba(255,255,255,.24);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(255,255,255,.10),0 12px 32px rgba(0,0,0,.30);
+  }
+  .glass::before{
+    content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    background:radial-gradient(120% 80% at 18% 0%,rgba(255,255,255,.35),rgba(255,255,255,0) 60%);
+    opacity:.7;
+  }
+  .rbtn{position:relative;width:42px;height:42px;flex:0 0 42px;border-radius:50%;border:none;color:#fff;
+    display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .rbtn svg{position:relative;z-index:1}
+
+  /* ================= PLAYER ================= */
+  .pwrap{flex:1;position:relative;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .pbg{position:absolute;inset:-18%;background:var(--cover);filter:blur(40px) saturate(1.3);transform:scale(1.15);opacity:.95}
+  .pscrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.20),rgba(0,0,0,.04) 42%,rgba(0,0,0,.26))}
+
+  .ptop{position:relative;z-index:2;height:78px;flex:0 0 78px;display:flex;align-items:center;gap:10px;padding:0 14px}
+  .lyr{flex:1;min-width:0;height:70px;display:flex;flex-direction:column;justify-content:center;align-items:center;overflow:hidden;
+    -webkit-mask-image:linear-gradient(180deg,transparent,#000 30%,#000 70%,transparent);
+    mask-image:linear-gradient(180deg,transparent,#000 30%,#000 70%,transparent)}
+  .ll{font-size:12px;line-height:22px;color:rgba(255,255,255,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .ll.cur{color:#fff;font-weight:600;font-size:12.5px}
+
+  .part{position:relative;z-index:2;padding:2px 26px 0}
+  .art{width:100%;aspect-ratio:1/1;border-radius:26px;overflow:hidden;position:relative;background:var(--cover);
+    border:1px solid rgba(255,255,255,.28);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 22px 46px rgba(45,12,30,.5)}
+  .art::before{content:"";position:absolute;width:62%;height:62%;left:4%;top:2%;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.95) 0 16%,rgba(255,255,255,0) 62%)}
+  .art::after{content:"";position:absolute;width:58%;height:58%;right:-10%;bottom:-8%;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,110,160,.85) 0 28%,rgba(255,110,160,0) 72%)}
+
+  .pills{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:6px;margin-top:14px;padding:0 20px}
+  .pill{position:relative;border-radius:14px;padding:7px 15px;color:#fff;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow:hidden}
+  .pill.big{font-size:18px;font-weight:600}
+  .pill.sm{font-size:12.5px;color:rgba(255,255,255,.92);padding:6px 13px}
+  .spacer{flex:1}
+
+  .pbot{position:relative;z-index:2;border-radius:26px 26px 0 0;border-bottom:none;padding:14px 16px 34px}
+  .tr5{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;padding:0 2px}
+  .tr5 .ic{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.95)}
+  .tr5 .ic.off{color:rgba(255,255,255,.55)}
+  .tr5 .pl{width:56px;height:56px;display:flex;align-items:center;justify-content:center;color:#fff}
+  .times{position:relative;z-index:1;display:flex;justify-content:space-between;font-size:12px;color:rgba(255,255,255,.95);font-variant-numeric:tabular-nums;margin-top:6px;padding:0 4px}
+  .wave{position:relative;z-index:1;height:46px;display:flex;align-items:center;gap:1.5px;margin-top:4px;padding:0 4px}
+  .wave i{flex:1;border-radius:1px;display:block}
+  .pfoot{position:relative;z-index:1;display:flex;justify-content:space-between;font-size:12px;color:rgba(255,255,255,.92);padding:8px 4px 0}
+
+  /* ================= DRAWER ================= */
+  .scrim{position:absolute;inset:0;background:rgba(0,0,0,.42);z-index:4}
+  .drawer{position:absolute;left:0;top:0;bottom:0;width:296px;z-index:5;border-radius:0 26px 26px 0;
+    display:flex;flex-direction:column;padding-top:48px;overflow:hidden;
+    box-shadow:16px 0 50px rgba(0,0,0,.55)}
+  .drawer.glass{background:linear-gradient(180deg,rgba(26,21,26,.82),rgba(14,12,14,.92));
+    backdrop-filter:blur(30px) saturate(150%);-webkit-backdrop-filter:blur(30px) saturate(150%)}
+  .drawer.glass::before{opacity:.22}
+  .drawer::after{content:"";position:absolute;inset:0;border-radius:0 26px 26px 0;pointer-events:none;
+    border:1px solid rgba(255,255,255,.16);border-left:none}
+  .dtop{position:relative;z-index:1;display:flex;justify-content:center;padding:8px 0 20px}
+  .dplus{width:40px;height:40px;border-radius:50%;color:var(--pink);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+  .dgear{position:absolute;right:14px;top:9px;width:38px;height:38px;border-radius:50%;color:#e2e2e2;
+    display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .dlist{position:relative;z-index:1;flex:1;overflow:hidden}
+  .drow{height:62px;display:flex;align-items:center;gap:14px;padding:0 18px}
+  .drow i{color:#d2d2d2;display:flex}
+  .drow b{flex:1;font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .drow span{color:#d8d8d8;font-size:18px;line-height:1;opacity:.8}
+
+  /* ================= EQ ================= */
+  .eqwrap{flex:1;display:flex;flex-direction:column;background:#0b0b0b;min-height:0;position:relative}
+  .eqhead{height:64px;flex:0 0 64px;display:flex;align-items:center;gap:10px;padding:0 12px;position:relative;z-index:3}
+  .eqhead .mid{position:absolute;left:0;right:0;text-align:center;pointer-events:none}
+  .eqhead h2{font-size:15px;color:var(--pink);font-weight:600}
+  .eqhead small{display:block;font-size:12.5px;color:#fff;margin-top:1px}
+  .ibtn{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#eee;position:relative;overflow:hidden}
+
+  .eqmenu{position:absolute;right:12px;top:58px;width:212px;border-radius:18px;z-index:9;padding:6px;overflow:hidden}
+  .mi{position:relative;z-index:1;display:flex;align-items:center;gap:11px;height:42px;padding:0 10px;border-radius:12px;font-size:13px}
+  .mi svg{color:#e8e8e8;opacity:.9}
+  .mi:active{background:rgba(255,255,255,.10)}
+
+  .pre{padding:2px 16px 0;position:relative;z-index:1}
+  .pre .val{text-align:center;font-size:13px;color:#fff;font-variant-numeric:tabular-nums}
+  .pre .sl{display:flex;align-items:center;gap:10px;margin-top:6px}
+  .pre .sl em{font-style:normal;font-size:10px;color:var(--dim);width:38px}
+  .pre .sl em:last-child{text-align:right}
+  .track{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.16);position:relative}
+  .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--pink)}
+  .track b{position:absolute;top:50%;transform:translate(-50%,-50%);width:16px;height:16px;border-radius:50%;
+    background:linear-gradient(180deg,#f7cede,#d99ab8);box-shadow:0 2px 8px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.8)}
+  .pre .lbl{text-align:center;font-size:11.5px;color:#dcdcdc;margin-top:6px}
+
+  .eqbox{flex:1;min-height:0;margin:12px 16px 0;border-radius:18px;position:relative;overflow:hidden}
+  .eqbox .zero{position:absolute;left:50%;top:0;bottom:0;border-left:1px dashed rgba(255,255,255,.42)}
+  .eqbox svg{position:absolute;inset:0;width:100%;height:100%}
+  .eqbox .dot{position:absolute;width:10px;height:10px;border-radius:50%;background:var(--pink);
+    transform:translate(-50%,-50%);box-shadow:0 0 0 3px rgba(233,169,196,.18),inset 0 1px 0 rgba(255,255,255,.7)}
+  .freqs,.vals{position:absolute;top:0;bottom:0;display:flex;flex-direction:column;justify-content:space-around;
+    font-size:10px;color:#c9c9c9;font-variant-numeric:tabular-nums;z-index:1}
+  .freqs{left:10px;width:42px}
+  .vals{right:10px;width:44px;text-align:right}
+
+  .eqbot{position:relative;z-index:1;padding:12px 16px 34px}
+  .sw{width:52px;height:30px;border-radius:15px;background:linear-gradient(180deg,#f0b6cd,#cf8aa9);position:relative;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 4px 12px rgba(0,0,0,.35)}
+  .sw::after{content:"";position:absolute;right:2px;top:2px;width:26px;height:26px;border-radius:50%;
+    background:linear-gradient(180deg,#fff,#e6e6e6);box-shadow:0 2px 6px rgba(0,0,0,.35)}
+  .bal{margin-top:16px}
+  .bal .sl{display:flex;align-items:center;gap:10px}
+  .bal .sl em{font-style:normal;font-size:11px;color:#d4d4d4}
+  .bal .lbl{text-align:center;font-size:11.5px;color:#dcdcdc;margin-top:7px}
+
+  /* ================= TAGS ================= */
+  .tgwrap{flex:1;display:flex;flex-direction:column;background:#0b0b0b;min-height:0;position:relative}
+  .tghead{height:58px;flex:0 0 58px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.07);z-index:3}
+  .tghead h2{flex:1;text-align:center;font-size:15.5px;font-weight:600}
+  .tginfo{display:flex;gap:14px;padding:14px 16px 6px}
+  .tgart{width:100px;height:100px;flex:0 0 100px;border-radius:14px;background:var(--cover);position:relative;overflow:hidden;
+    border:1px solid rgba(255,255,255,.22);box-shadow:0 10px 24px rgba(0,0,0,.4)}
+  .tgart::after{content:"";position:absolute;width:60%;height:60%;left:0;top:0;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.85) 0 18%,rgba(255,255,255,0) 62%)}
+  .tgmeta{padding-top:2px;font-size:11.5px;color:#d0d0d0;line-height:1.55}
+  .tgmeta .dur{font-size:16px;color:#fff;font-variant-numeric:tabular-nums;margin-bottom:3px}
+  .tgmeta .dim{color:var(--dim)}
+  .fields{flex:1;padding:4px 16px 26px;overflow:hidden;position:relative;
+    -webkit-mask-image:linear-gradient(180deg,#000 0,#000 80%,rgba(0,0,0,0) 100%);
+    mask-image:linear-gradient(180deg,#000 0,#000 80%,rgba(0,0,0,0) 100%)}
+  .fld{position:relative;border-radius:14px;margin-top:24px;padding:11px 12px 9px;display:flex;align-items:center;gap:10px}
+  .fld.glass{background:rgba(255,255,255,.055);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 6px 16px rgba(0,0,0,.22)}
+  .fld.glass::before{display:none}
+  .fld label{position:absolute;top:-16px;left:2px;background:transparent;padding:0;font-size:10px;color:#9d9d9d;z-index:2;letter-spacing:.2px}
+  .fld svg{color:#a0a0a0;flex:0 0 auto;position:relative;z-index:1}
+  .fld input{border:none;background:transparent;color:#f0f0f0;font-size:14px;width:100%;outline:none;font-family:inherit;position:relative;z-index:1}
+  .tgbar{height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:flex-end;padding:0 16px;border-top:1px solid rgba(255,255,255,.07);z-index:3}
+  .tgbar .b{width:46px;height:40px;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#f0f0f0;position:relative;overflow:hidden}
+  .tgwrap.view .fld{background:transparent;border:1px solid transparent;box-shadow:none;padding-left:2px;padding-right:2px}
+  .tgwrap.view .fld svg{opacity:.42}
+  .tgwrap.view .fld input{color:#cfcfcf}
+  .tgwrap.view .fld label{color:#8a8a8a}
+  .dlgscrim{position:absolute;inset:0;z-index:8;display:flex;align-items:center;justify-content:center;
+    background:rgba(0,0,0,.34);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
+  .dlg{width:274px;border-radius:26px;overflow:hidden;color:#fff;
+    background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.09) 55%,rgba(255,255,255,.13));
+    backdrop-filter:blur(34px) saturate(190%);-webkit-backdrop-filter:blur(34px) saturate(190%);
+    border:1px solid rgba(255,255,255,.28);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 24px 60px rgba(0,0,0,.55)}
+  .dlg .hd{padding:21px 18px 17px;text-align:center}
+  .dlg .hd b{display:block;font-size:15px;font-weight:600;line-height:1.35}
+  .dlg .hd small{display:block;font-size:11.5px;color:rgba(255,255,255,.72);margin-top:6px;line-height:1.45}
+  .dlg .row{display:flex;border-top:1px solid rgba(255,255,255,.18)}
+  .dlg .row div{flex:1;height:49px;display:flex;align-items:center;justify-content:center;font-size:14.5px}
+  .dlg .row div+div{border-left:1px solid rgba(255,255,255,.18)}
+  .dlg .row .no{color:rgba(255,255,255,.78)}
+  .dlg .row .yes{color:var(--pink);font-weight:600}
+
+  /* ================= PLAYLIST ================= */
+  .plwrap{flex:1;background:#0b0b0b;min-height:0;position:relative;overflow:hidden}
+  .plhead{position:relative;z-index:3;padding:8px 12px 6px;display:flex;align-items:flex-start;gap:8px}
+  .plrows{position:absolute;left:0;right:0;top:72px;bottom:0;overflow:hidden;padding-bottom:176px}
+  .plwrap.am .plbottom,.plwrap.nofab .plbottom{-webkit-mask-image:none;mask-image:none}
+  .plhead .t{flex:1;text-align:center}
+  .plhead h2{font-size:15px;color:var(--pink);font-weight:600}
+  .plhead small{display:block;font-size:11px;color:#c9c9c9;margin-top:2px;font-variant-numeric:tabular-nums}
+  .plrow{height:62px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.05)}
+  .plrow.sel{background:rgba(233,169,196,.14)}
+  .plrow .n{width:28px;flex:0 0 28px;font-size:12px;color:#8f8f8f;font-variant-numeric:tabular-nums;text-align:right;font-weight:400}
+  .plrow .info{flex:1;min-width:0}
+  .plrow .info b{display:block;font-size:12.5px;font-weight:400;color:#ececec;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .plrow .info span{display:block;font-size:9.5px;color:#7d7d7d;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.1px}
+  .plrow .end{display:flex;align-items:center;gap:10px}
+  .plrow .end .d{font-size:11px;color:#b0b0b0;font-variant-numeric:tabular-nums;min-width:30px;text-align:right;font-weight:400}
+  .plrow .end .m{color:#9a9a9a;font-size:14px;line-height:1}
+  /* ---------- bottom panel: liquid glass made of the cover ---------- */
+  .plbottom{position:absolute;left:0;right:0;bottom:0;z-index:5;padding:0 8px 18px;border-radius:24px 24px 0 0;
+    background:
+      linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,.05) 40%,rgba(52,14,32,.26)),
+      linear-gradient(150deg,rgba(247,201,221,.62) 0%,rgba(224,143,180,.58) 45%,rgba(142,79,110,.66) 100%);
+    backdrop-filter:blur(30px) saturate(220%);
+    -webkit-backdrop-filter:blur(30px) saturate(220%);
+    border-top:1px solid rgba(255,255,255,.30);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 -12px 30px rgba(0,0,0,.35);
+    -webkit-mask-image:radial-gradient(circle 37px at 49px 0,transparent 36px,#000 37px);
+    mask-image:radial-gradient(circle 37px at 49px 0,transparent 36px,#000 37px)}
+  .plbottom::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    background:radial-gradient(120% 70% at 22% 0%,rgba(255,255,255,.30),rgba(255,255,255,0) 62%);opacity:.75}
+  .plbar{position:relative;z-index:1;height:48px;display:flex;align-items:center;justify-content:flex-end;
+    gap:24px;padding:0 12px;color:#fff}
+  .plbar svg{filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
+
+  .mini{position:relative;z-index:1;height:50px;display:flex;align-items:center;gap:10px;padding:0 10px}
+  .mini .bg{display:none}
+  .mini .c{display:none}
+  .mini .t{flex:1;min-width:0;font-size:15px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(0,0,0,.45)}
+  .mini .btns{display:flex;align-items:center;gap:14px;color:#fff}
+  .mini .btns svg{filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
+
+  .fab{position:absolute;left:22px;bottom:89px;width:54px;height:54px;border-radius:50%;z-index:6;
+    display:flex;align-items:center;justify-content:center;color:#fff;
+    background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.10));
+    border:1px solid rgba(255,255,255,.55);
+    backdrop-filter:blur(22px) saturate(200%);
+    -webkit-backdrop-filter:blur(22px) saturate(200%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 12px 26px rgba(0,0,0,.45)}
+  .fab svg{filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
+
+  /* ================= PLAYER MENU ================= */
+  .pmenu{position:absolute;right:12px;top:66px;width:190px;z-index:12;border-radius:18px;padding:6px;overflow:hidden}
+
+  /* ================= LYRICS ================= */
+  .lywrap{flex:1;display:flex;flex-direction:column;background:#0b0b0b;min-height:0;position:relative}
+  .lyhead{height:58px;flex:0 0 58px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.07)}
+  .lyhead h2{flex:1;text-align:center;font-size:15.5px;font-weight:600}
+  .lytrack{padding:14px 16px 0}
+  .lytrack b{display:block;font-size:14.5px;color:#f0f0f0;font-weight:500;margin-bottom:3px}
+  .lytrack span{font-size:11px;color:#8f8f8f}
+  .lysearch{margin:14px 16px 0;display:flex;align-items:center;gap:10px;padding:12px 13px;border-radius:14px;
+    color:#9a9a9a;font-size:13px}
+  .lysearch svg{flex:0 0 auto;opacity:.8}
+  .lysec{padding:18px 18px 8px;font-size:10px;letter-spacing:.6px;text-transform:uppercase;color:#7f7f7f}
+  .lyres{flex:1;padding:0 16px;overflow:hidden}
+  .lyrow{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:14px;margin-bottom:8px;
+    background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10)}
+  .lyrow.sel{background:rgba(233,169,196,.13);border:1px solid rgba(233,169,196,.5)}
+  .lyrow .src{font-size:8.5px;color:var(--pink);border:1px solid rgba(233,169,196,.45);border-radius:6px;
+    padding:2px 5px;text-transform:uppercase;letter-spacing:.4px;flex:0 0 auto}
+  .lyrow .info{flex:1;min-width:0}
+  .lyrow .info b{display:block;font-size:12.5px;font-weight:500;color:#f0f0f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lyrow .info span{display:block;font-size:10px;color:#8a8a8a;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lyrow .t{font-size:11px;color:#a0a0a0;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .lybar{height:70px;flex:0 0 70px;display:flex;gap:10px;padding:6px 16px 18px}
+  .lybar .btn{flex:1;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;
+    gap:8px;font-size:12.5px;color:#fff;position:relative;overflow:hidden}
+  .lybar .btn svg{position:relative;z-index:1}
+  .lybar .btn span{position:relative;z-index:1}
+
+  /* ================= SETTINGS ================= */
+  .stwrap{flex:1;display:flex;flex-direction:column;background:#0b0b0b;min-height:0;position:relative}
+  .sthead{height:58px;flex:0 0 58px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.07)}
+  .sthead h2{flex:1;text-align:center;font-size:15.5px;font-weight:600}
+  .stsec{padding:20px 18px 8px;font-size:10px;letter-spacing:.6px;text-transform:uppercase;color:#7f7f7f}
+  .stcard{margin:0 16px;border-radius:16px;padding:14px;display:flex;align-items:center;gap:12px;position:relative;overflow:hidden}
+  .stcard .info{flex:1;min-width:0;position:relative;z-index:1}
+  .stcard .info b{display:block;font-size:13.5px;font-weight:500}
+  .stcard .info span{display:block;font-size:10.5px;color:#8f8f8f;margin-top:4px;line-height:1.4}
+  .stcard .sw{position:relative;z-index:1;flex:0 0 auto}
+  .stnote{padding:14px 20px 0;font-size:10.5px;color:#6f6f6f;line-height:1.5}
+  .stsub{margin:10px 16px 0;border-radius:16px;padding:13px 12px;position:relative;overflow:hidden}
+  .stsub .h{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;
+    padding:0 4px 11px;font-size:12px;color:#d8d8d8}
+  .stsub .h b{font-size:12.5px;color:#fff;font-variant-numeric:tabular-nums}
+  .seg{position:relative;z-index:1;display:flex;gap:6px}
+  .seg div{flex:1;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+    font-size:13px;color:#cfcfcf;background:rgba(255,255,255,.05);border:1px solid transparent}
+  .seg div.on{background:rgba(233,169,196,.22);border-color:rgba(233,169,196,.45);color:#fff;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+
+  /* ================= ALBUMS ================= */
+  .alwrap{flex:1;background:#0b0b0b;min-height:0;position:relative;overflow:hidden}
+  .alhead{position:relative;z-index:2;padding:8px 12px 0}
+  .alhead .row{display:flex;align-items:flex-start;gap:8px}
+  .alhead .t{flex:1;text-align:center}
+  .alhead h2{font-size:15px;color:var(--pink);font-weight:600}
+  .alhead small{display:block;font-size:11px;color:#c9c9c9;margin-top:2px}
+  .alsearch{margin:12px 12px 0;display:flex;align-items:center;gap:9px;padding:11px 12px;border-radius:13px;
+    font-size:12.5px;color:#9a9a9a}
+  .algrid{position:absolute;left:12px;right:12px;top:104px;bottom:0;display:grid;grid-template-columns:1fr 1fr;
+    gap:16px 12px;overflow:hidden;padding-bottom:24px}
+  .alcard{display:flex;flex-direction:column;gap:7px}
+  .alcard .cv{width:100%;aspect-ratio:1/1;border-radius:13px;border:1px solid rgba(255,255,255,.16);
+    box-shadow:0 10px 22px rgba(0,0,0,.45);position:relative;overflow:hidden}
+  .alcard .cv::after{content:"";position:absolute;inset:0;background:linear-gradient(160deg,rgba(255,255,255,.28),rgba(255,255,255,0) 55%)}
+  .alcard b{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .alcard span{font-size:10px;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* ================= ALBUM OPEN ================= */
+  .adwrap{flex:1;background:#0b0b0b;min-height:0;position:relative;overflow:hidden;display:flex;flex-direction:column}
+  .adhead{height:58px;flex:0 0 58px;display:flex;align-items:center;gap:8px;padding:0 12px}
+  .adhead h2{flex:1;text-align:center;font-size:15px;color:var(--pink);font-weight:600}
+  .adbody{flex:1;display:flex;flex-direction:column;justify-content:space-evenly;align-items:stretch;padding:8px 20px 26px}
+  .adcover{width:100%;aspect-ratio:1/1;border-radius:18px;position:relative;overflow:hidden;
+    border:1px solid rgba(255,255,255,.16);box-shadow:0 18px 42px rgba(0,0,0,.5)}
+  .adcover::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(160deg,rgba(255,255,255,.30),rgba(255,255,255,0) 55%)}
+  .adinfo{padding:0;text-align:center}
+  .adinfo h3{font-size:22px;font-weight:600;letter-spacing:.1px}
+  .adinfo p{font-size:12.5px;color:#a4a4a4;margin-top:6px}
+  .adthumb{width:34px;height:34px;flex:0 0 34px;border-radius:8px;border:1px solid rgba(255,255,255,.22);
+    background:linear-gradient(150deg,#f7c9dd,#e08fb4 45%,#8e4f6e)}
+  .plrow.playing{background:rgba(233,169,196,.10)}
+  .plrow.playing .n{color:var(--pink)}
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>Aimpish · UI v4 — liquid glass</h1>
+    <p>Стеклянные панели, крупный текст песен, EQ без встроенных пресетов, теги со скроллом, лёгкий список, графический «+».</p>
+  </div>
+
+  <div class="stage">
+
+    <!-- ============ PLAYER ============ -->
+    <div class="col">
+      <div class="cap">Плеер · liquid glass</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:20</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="pwrap" id="pMain">
+          <div class="pbg"></div><div class="pscrim"></div>
+
+          <div class="ptop">
+            <button class="rbtn glass" aria-label="меню">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
+            <div class="lyr">
+              <div class="ll">mada kizukanai furi shite</div>
+              <div class="ll cur">kimi no koe ga kikoeru</div>
+              <div class="ll">ashita wa mou konai</div>
+            </div>
+            <button class="rbtn glass" aria-label="теги">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>
+            </button>
+          </div>
+
+          <div class="pmenu glass">
+            <div class="mi">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 6l4 4"/></svg>
+              Редактировать
+            </div>
+            <div class="mi">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h11M4 17h7"/></svg>
+              Текст
+            </div>
+          </div>
+
+          <div class="part"><div class="art"></div></div>
+
+          <div class="pills">
+            <div class="pill big glass">Under Heroine</div>
+            <div class="pill sm glass">ツユ</div>
+          </div>
+          <div class="spacer"></div>
+
+          <div class="pbot glass">
+            <div class="tr5">
+              <div class="ic off">
+                <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h4l9 10h5"/><path d="M3 17h4l9-10h5"/><path d="M18 4l3 3-3 3"/><path d="M18 14l3 3-3 3"/></svg>
+              </div>
+              <div class="ic"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M18 5v14L8 12z"/><path d="M6 5v14"/></svg></div>
+              <div class="pl"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg></div>
+              <div class="ic"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 5v14l10-7z"/><path d="M18 5v14"/></svg></div>
+              <div class="ic"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h12a3 3 0 0 1 3 3v1"/><path d="M20 16H8a3 3 0 0 1-3-3v-1"/><path d="M16 5l3 3-3 3"/><path d="M8 13l-3 3 3 3"/></svg></div>
+            </div>
+            <div class="times"><span>0:02</span><span>−2:47</span></div>
+            <div class="wave"></div>
+            <div class="pfoot"><span>EQ</span><span>x1,15 / +2,1st</span></div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ DRAWER ============ -->
+    <div class="col">
+      <div class="cap">Меню слева · без нижних иконок</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:22</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="pwrap" id="pClone"></div>
+        <div class="scrim"></div>
+        <div class="drawer glass">
+          <div class="dtop">
+            <div class="dplus glass">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </div>
+            <div class="dgear glass">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+            </div>
+          </div>
+          <div class="dlist">
+            <div class="drow">
+              <i><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></i>
+              <b>Apple Music</b>
+            </div>
+            <div class="drow">
+              <i><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h2M9 6h11M4 12h2M9 12h11M4 18h2M9 18h11"/></svg></i>
+              <b>Default</b><span>×</span>
+            </div>
+            <div class="drow">
+              <i><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h2M9 6h11M4 12h2M9 12h11M4 18h2M9 18h11"/></svg></i>
+              <b>nings compilation V</b><span>×</span>
+            </div>
+            <div class="drow">
+              <i><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h2M9 6h11M4 12h2M9 12h11M4 18h2M9 18h11"/></svg></i>
+              <b>flac</b><span>×</span>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ EQ ============ -->
+    <div class="col">
+      <div class="cap">EQ · меню ⋮ · пресет только «По умолчанию»</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:22</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="eqwrap">
+          <div class="eqhead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <div class="mid"><h2>Эквалайзер</h2><small>По умолчанию</small></div>
+            <div style="flex:1"></div>
+            <div class="ibtn glass"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></div>
+          </div>
+
+          <div class="eqmenu glass">
+            <div class="mi">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Создать пресет
+            </div>
+            <div class="mi">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+              Удалить пресет
+            </div>
+            <div class="mi">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/><path d="M17 15l2 2 3-3"/></svg>
+              Выбрать пресет
+            </div>
+          </div>
+
+          <div class="pre">
+            <div class="val">0</div>
+            <div class="sl"><em>−15 dB</em><div class="track"><i style="width:50%"></i><b style="left:50%"></b></div><em>+15 dB</em></div>
+            <div class="lbl">Preamp</div>
+          </div>
+
+          <div class="eqbox glass">
+            <div class="zero"></div>
+            <svg id="curve" viewBox="0 0 100 100" preserveAspectRatio="none">
+              <polyline id="line" fill="none" stroke="#e9a9c4" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <div id="dots"></div>
+            <div class="freqs" id="freqs"></div>
+            <div class="vals" id="vals"></div>
+          </div>
+
+          <div class="eqbot">
+            <div class="sw"></div>
+            <div class="bal">
+              <div class="sl"><em>L</em><div class="track"><i style="width:50%"></i><b style="left:50%"></b></div><em>R</em></div>
+              <div class="lbl">Баланс</div>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ TAGS · VIEW ============ -->
+    <div class="col">
+      <div class="cap">Теги · просмотр (не редактируются)</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:23</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="tgwrap view">
+          <div class="tghead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <h2>Информация о треке</h2>
+            <div class="ibtn glass"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 6l4 4"/></svg></div>
+          </div>
+
+          <div class="tginfo">
+            <div class="tgart"></div>
+            <div class="tgmeta">
+              <div class="dur">2:48.648</div>
+              <div>48 kHz, 320 kbps, Stereo</div>
+              <div>6 888 KB</div>
+              <div class="dim">MP3</div>
+            </div>
+          </div>
+
+          <div class="fields">
+            <div class="fld"><label>Заголовок</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5h14M12 5v14"/></svg>
+              <input value="Under Heroine" readonly>
+            </div>
+            <div class="fld"><label>Исполнитель</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>
+              <input value="ツユ" readonly>
+            </div>
+            <div class="fld"><label>Альбом</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2"/></svg>
+              <input value="" readonly>
+            </div>
+            <div class="fld"><label>Исполнитель альбома</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="8" r="3.2"/><path d="M3.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/><circle cx="18.5" cy="9.5" r="2.2"/></svg>
+              <input value="" readonly>
+            </div>
+            <div class="fld"><label>Жанр</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+              <input value="" readonly>
+            </div>
+            <div class="fld"><label>Год</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9h16M9 3v4M15 3v4"/></svg>
+              <input value="" readonly>
+            </div>
+            <div class="fld"><label>Номер трека</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 6h3l-1 12H7zM15 6h3l-1 12h-3z"/></svg>
+              <input value="366" readonly>
+            </div>
+            <div class="fld"><label>Номер диска</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.6"/></svg>
+              <input value="1" readonly>
+            </div>
+            <div class="fld"><label>Композитор</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18l5-12 5 12M6 14h6"/><path d="M17 18V9"/></svg>
+              <input value="" readonly>
+            </div>
+            <div class="fld"><label>Комментарий</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>
+              <input value="" readonly>
+            </div>
+          </div>
+
+          <div class="tgbar">
+            <div class="b glass">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="11" height="13" rx="2"/><rect x="9" y="7" width="11" height="13" rx="2"/></svg>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ TAGS · EDIT ============ -->
+    <div class="col">
+      <div class="cap">Теги · редактирование · выход без сохранения</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:23</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="tgwrap">
+          <div class="tghead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <h2>Информация о треке</h2>
+            <div class="ibtn glass"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v6h7V4"/></svg></div>
+          </div>
+
+          <div class="tginfo">
+            <div class="tgart"></div>
+            <div class="tgmeta">
+              <div class="dur">2:48.648</div>
+              <div>48 kHz, 320 kbps, Stereo</div>
+              <div>6 888 KB</div>
+              <div class="dim">MP3</div>
+            </div>
+          </div>
+
+          <div class="fields">
+            <div class="fld glass"><label>Заголовок</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5h14M12 5v14"/></svg>
+              <input value="Under Heroine">
+            </div>
+            <div class="fld glass"><label>Исполнитель</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>
+              <input value="ツユ">
+            </div>
+            <div class="fld glass"><label>Альбом</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2"/></svg>
+              <input value="">
+            </div>
+            <div class="fld glass"><label>Исполнитель альбома</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="8" r="3.2"/><path d="M3.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/><circle cx="18.5" cy="9.5" r="2.2"/></svg>
+              <input value="">
+            </div>
+            <div class="fld glass"><label>Жанр</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+              <input value="">
+            </div>
+            <div class="fld glass"><label>Год</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9h16M9 3v4M15 3v4"/></svg>
+              <input value="">
+            </div>
+            <div class="fld glass"><label>Номер трека</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 6h3l-1 12H7zM15 6h3l-1 12h-3z"/></svg>
+              <input value="366">
+            </div>
+            <div class="fld glass"><label>Номер диска</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.6"/></svg>
+              <input value="1">
+            </div>
+            <div class="fld glass"><label>Композитор</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18l5-12 5 12M6 14h6"/><path d="M17 18V9"/></svg>
+              <input value="">
+            </div>
+            <div class="fld glass"><label>Комментарий</label>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>
+              <input value="">
+            </div>
+          </div>
+
+          <div class="dlgscrim">
+            <div class="dlg">
+              <div class="hd">
+                <b>Выйти без сохранения?</b>
+                <small>Изменения в тегах не будут записаны</small>
+              </div>
+              <div class="row">
+                <div class="no">Отмена</div>
+                <div class="yes">Выйти</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tgbar">
+            <div class="b glass">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="11" height="13" rx="2"/><rect x="9" y="7" width="11" height="13" rx="2"/></svg>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ PLAYLIST ============ -->
+    <div class="col">
+      <div class="cap">Плейлист · лёгкие строки · графический +</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:23</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="plwrap">
+          <div class="plhead">
+            <div class="ibtn glass"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2"/></svg></div>
+            <div class="t"><h2>Default</h2><small>386 / 25:40:22 / 3,09 GB</small></div>
+            <div class="ibtn glass"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></div>
+          </div>
+
+          <div id="plrows" class="plrows"></div>
+
+          <div class="fab">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </div>
+
+          <div class="plbottom">
+            <div class="plbar">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+            </div>
+
+            <div class="mini">
+              <div class="t">ツユ — Under Heroine</div>
+              <div class="btns">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M18 5v14L8 12z"/><path d="M6 5v14"/></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 5v14l10-7z"/><path d="M18 5v14"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ APPLE MUSIC ============ -->
+    <div class="col">
+      <div class="cap">Apple Music · первый в списке плейлистов</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:23</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="plwrap am">
+          <div class="plhead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <div class="t"><h2>Apple Music</h2><small>128 / 8:12:40</small></div>
+            <div style="width:38px"></div>
+          </div>
+
+          <div id="amrows" class="plrows"></div>
+
+          <div class="plbottom">
+            <div class="plbar">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+            </div>
+
+            <div class="mini">
+              <div class="t">ツユ — Under Heroine</div>
+              <div class="btns">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M18 5v14L8 12z"/><path d="M6 5v14"/></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 5v14l10-7z"/><path d="M18 5v14"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ LYRICS ============ -->
+    <div class="col">
+      <div class="cap">Текст · поиск в Genius · добавить из файлов</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:24</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="lywrap">
+          <div class="lyhead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <h2>Текст песни</h2>
+            <div style="width:38px"></div>
+          </div>
+
+          <div class="lytrack">
+            <b>Otonose Raco — Lost One no Goukoku</b>
+            <span>2:58 · MP3 · локальный файл</span>
+          </div>
+
+          <div class="lysearch glass">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+            Поиск в Genius: название, исполнитель
+          </div>
+
+          <div class="lysec">Автопоиск не нашёл · выберите вариант</div>
+
+          <div class="lyres">
+            <div class="lyrow">
+              <span class="src">Genius</span>
+              <div class="info"><b>Neru — Lost One no Goukoku</b><span>оригинал · японский текст</span></div>
+              <span class="t">3:31</span>
+            </div>
+            <div class="lyrow sel">
+              <span class="src">Genius</span>
+              <div class="info"><b>Otonose Raco — Lost One (Cover)</b><span>кавер · совпадает по длительности</span></div>
+              <span class="t">2:58</span>
+            </div>
+            <div class="lyrow">
+              <span class="src">lrclib</span>
+              <div class="info"><b>Neru — Lost One's Weeping</b><span>синхронный LRC</span></div>
+              <span class="t">3:31</span>
+            </div>
+            <div class="lyrow">
+              <span class="src">Genius</span>
+              <div class="info"><b>ロストワンの号哭 (Lost One no Goukoku)</b><span>романдзи + японский</span></div>
+              <span class="t">3:31</span>
+            </div>
+          </div>
+
+          <div class="lybar">
+            <div class="btn glass">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+              <span>Из файлов</span>
+            </div>
+            <div class="btn glass">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="6" y="4" width="12" height="16" rx="2"/><path d="M9 4V2h6v2"/></svg>
+              <span>Вставить текст</span>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ SETTINGS ============ -->
+    <div class="col">
+      <div class="cap">Настройки · шестерёнка в меню</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:25</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="stwrap">
+          <div class="sthead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <h2>Настройки</h2>
+            <div style="width:38px"></div>
+          </div>
+
+          <div class="stsec">Экспериментальное</div>
+
+          <div class="stcard glass">
+            <div class="info">
+              <b>AppleProMaxMode</b>
+              <span>Плитка обложки, альбомы сеткой, liquid glass на панелях</span>
+            </div>
+            <div class="sw"></div>
+          </div>
+
+          <div class="stsub glass">
+            <div class="h"><span>Плиток в ряду</span><b>2</b></div>
+            <div class="seg">
+              <div>1</div>
+              <div class="on">2</div>
+              <div>3</div>
+              <div>4</div>
+            </div>
+          </div>
+
+          <div class="stnote">Параметр «Плиток в ряду» появляется только при включённом AppleProMaxMode.</div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ ALBUMS ============ -->
+    <div class="col">
+      <div class="cap">Альбомы · второй свайп от треков</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:25</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="alwrap">
+          <div class="alhead">
+            <div class="row">
+              <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+              <div class="t"><h2>Альбомы</h2><small>128 альбомов</small></div>
+              <div class="ibtn glass"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4"/></svg></div>
+            </div>
+            <div class="alsearch glass">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+              Поиск по альбомам
+            </div>
+          </div>
+
+          <div class="algrid">
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#f7c9dd,#e08fb4 45%,#8e4f6e)"></div>
+              <b>Under Heroine</b><span>ツユ · 2021</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#cfe0f7,#8fb4e0 45%,#4f6e8e)"></div>
+              <b>It's Raining</b><span>ツユ · 2020</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#d8f7cf,#8fe0a8 45%,#4f8e5e)"></div>
+              <b>Being Low as Dirt</b><span>ツユ · 2019</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#f7e3c9,#e0b88f 45%,#8e6f4f)"></div>
+              <b>Anoyo-iki no Bus</b><span>ツユ · 2022</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#e0cff7,#b48fe0 45%,#6a4f8e)"></div>
+              <b>THE BOOK</b><span>YOASOBI · 2021</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#f7cfcf,#e08f8f 45%,#8e4f4f)"></div>
+              <b>世界征服</b><span>Neru · 2020</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#cff7f2,#8fe0d8 45%,#4f8e86)"></div>
+              <b>Deep in Abyss</b><span>リコ & レグ · 2017</span>
+            </div>
+            <div class="alcard">
+              <div class="cv" style="background:linear-gradient(150deg,#f7f0cf,#e0d48f 45%,#8e8450)"></div>
+              <b>Under Kids</b><span>ツユ · 2022</span>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ ALBUM OPEN ============ -->
+    <div class="col">
+      <div class="cap">Альбом открыт · тап по плитке</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:26</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="adwrap">
+          <div class="adhead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <h2>Альбом</h2>
+            <div style="width:38px"></div>
+          </div>
+
+          <div class="adbody">
+            <div class="adcover" style="background:linear-gradient(150deg,#f7c9dd,#e08fb4 45%,#8e4f6e)"></div>
+            <div class="adinfo">
+              <h3>Under Heroine</h3>
+              <p>ツユ · 2021 · 12 треков · 41:20</p>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+    <!-- ============ ALBUM TRACKS ============ -->
+    <div class="col">
+      <div class="cap">Музыка · альбом · дверь справа</div>
+      <div class="phone">
+        <div class="island"></div>
+        <div class="status"><span>02:26</span><span class="right"><i class="bar b1"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bat"></i></span></div>
+        <div class="plwrap nofab">
+          <div class="plhead">
+            <div class="ibtn glass"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></div>
+            <div class="t"><h2>Under Heroine</h2><small>ツユ · 12 треков · 41:20</small></div>
+            <div class="ibtn glass">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h9v18H4z"/><circle cx="10.4" cy="12" r=".9" fill="currentColor" stroke="none"/><path d="M15.5 12H21"/><path d="M18 9l3 3-3 3"/></svg>
+            </div>
+          </div>
+
+          <div id="altracks" class="plrows"></div>
+
+          <div class="plbottom">
+            <div class="plbar">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+            </div>
+
+            <div class="mini">
+              <div class="t">ツユ — Under Heroine</div>
+              <div class="btns">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M18 5v14L8 12z"/><path d="M6 5v14"/></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 5v14l10-7z"/><path d="M18 5v14"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="home"></div>
+      </div>
+    </div>
+
+  </div>
+
+<script>
+  (function(){
+    const src = document.getElementById('pMain');
+    const dst = document.getElementById('pClone');
+    if (src && dst) {
+      const c = src.cloneNode(true);
+      const m = c.querySelector('.pmenu');
+      if (m) m.remove();
+      dst.appendChild(c);
+    }
+  })();
+
+  const heights = [22,38,54,70,46,84,60,32,74,50,90,44,28,66,52,80,36,58,72,40,86,48,30,64,78,42,56,68,34,88,46,62,76,38,52,70,44,82,58,30,66,50,74,40,60,86,34,54,72,46,80,38,64,52,90,42,68,56,32,76,48,62,84,36,58,70,44,66,50,78,40,60,86,34,54,72,46,64,38,80,52,68,42,58,74,36,62,48,70,44,82,40,56,66,50,74];
+  document.querySelectorAll('.wave').forEach(function(w){
+    let html = '';
+    heights.forEach(function(h,i){
+      const played = i < 6;
+      html += '<i style="height:'+h+'%;background:'+(played?'#fff':'rgba(255,255,255,.45)')+'"></i>';
+    });
+    w.innerHTML = html;
+  });
+
+  const eqFreqs = ['31','43','63','87','125','175','250','350','500','700','1k','1.4k','2k','2.8k','4k','5.6k','8k','11.2k','16k','20k'];
+  const eqGains = [3.5,3.6,3.7,3.2,2.5,1.6,0.4,0.1,0,0,0,0,0,0,0,-0.3,-0.3,-0.2,-0.1,0];
+
+  const freqsEl = document.getElementById('freqs');
+  const valsEl  = document.getElementById('vals');
+  const dotsEl  = document.getElementById('dots');
+  const lineEl  = document.getElementById('line');
+
+  if (freqsEl) {
+    const n = eqFreqs.length;
+    const pts = [];
+    eqFreqs.forEach(function(f,i){
+      const g = eqGains[i];
+      const x = 50 + (g/15)*38;
+      const y = ((i+0.5)/n)*100;
+
+      const fdiv = document.createElement('div'); fdiv.textContent = f; freqsEl.appendChild(fdiv);
+      const vdiv = document.createElement('div'); vdiv.textContent = (g>0?'+':'') + g.toFixed(1); valsEl.appendChild(vdiv);
+
+      const dot = document.createElement('div');
+      dot.className = 'dot'; dot.style.left = x + '%'; dot.style.top = y + '%';
+      dotsEl.appendChild(dot);
+      pts.push(x.toFixed(2) + ',' + y.toFixed(2));
+    });
+    lineEl.setAttribute('points', pts.join(' '));
+  }
+
+  const plData = [
+    ['362',"ツユ - It's Raining",'2:52'],
+    ['363','ツユ - Anoyo-iki no Bus ni Notte','3:16'],
+    ['364','ツユ - Being Low as Dirt','3:14'],
+    ['365','ツユ - If There Was an Endpoint','2:59'],
+    ['366','ツユ - Under Heroine','2:49'],
+    ['367','ツユ - Under Kids','3:27'],
+    ['368','リコ & レグ - Deep in Abyss','3:44'],
+    ['369','ルピ、ありま、Memcho - R...','3:02']
+  ];
+  const plEl = document.getElementById('plrows');
+  if (plEl) {
+    plData.forEach(function(r,i){
+      const d = document.createElement('div');
+      d.className = 'plrow' + (i===4 ? ' sel' : '');
+      d.innerHTML = '<div class="n">'+r[0]+'.</div>'+
+        '<div class="info"><b>'+r[1]+'</b><span>MP3 :: 48 kHz :: 320 kbps :: Stereo</span></div>'+
+        '<div class="end"><span class="d">'+r[2]+'</span></div>';
+      plEl.appendChild(d);
+    });
+  }
+
+  const amEl = document.getElementById('amrows');  if (amEl) {
+    plData.forEach(function(r,i){
+      const d = document.createElement('div');
+      d.className = 'plrow' + (i===4 ? ' sel' : '');
+      d.innerHTML = '<div class="n">'+(i+1)+'.</div>'+
+        '<div class="info"><b>'+r[1]+'</b><span>Apple Music :: Lossless</span></div>'+
+        '<div class="end"><span class="d">'+r[2]+'</span></div>';
+      amEl.appendChild(d);
+    });
+  }
+
+  const alEl = document.getElementById('altracks');
+  if (alEl) {
+    const alData = [
+      ['1','ツユ - It\'s Raining','2:52'],
+      ['2','ツユ - Anoyo-iki no Bus ni Notte','3:16'],
+      ['3','ツユ - Under Heroine','2:49'],
+      ['4','ツユ - Under Kids','3:27'],
+      ['5','ツユ - Being Low as Dirt','3:14'],
+      ['6','ツユ - If There Was an Endpoint','2:59'],
+      ['7','ツユ - あの世行きのバスに乗って','3:16'],
+      ['8','ツユ - くらべられっ子','3:08']
+    ];
+    alData.forEach(function(r,i){
+      const d = document.createElement('div');
+      d.className = 'plrow' + (i===2 ? ' playing' : '');
+      d.innerHTML = '<div class="n">'+r[0]+'.</div>'+
+        '<div class="info"><b>'+r[1]+'</b><span>MP3 :: 48 kHz :: 320 kbps :: Stereo</span></div>'+
+        '<div class="end"><span class="d">'+r[2]+'</span></div>';
+      alEl.appendChild(d);
+    });
+  }
+</script>
+</body>
+</html>
