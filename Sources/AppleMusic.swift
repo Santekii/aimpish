@@ -184,13 +184,18 @@ final class AppleMusicService: ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let newTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
+        newTimer.tolerance = 0.12
+        timer = newTimer
     }
 
     private func poll() {
-        guard nowPlaying != nil else { return }
+        // MPMusicPlayerController calls are synchronous XPC round-trips. Only
+        // poll while something is actually playing; when paused, state changes
+        // arrive through the player notifications instead of a 2 Hz hitch.
+        guard isPlaying, nowPlaying != nil else { return }
         let time = player.currentPlaybackTime
         if position != time {
             position = time

@@ -339,7 +339,8 @@ final class Library: ObservableObject {
         }
     }
 
-    nonisolated static func uniqueDestination(for name: String, in folder: URL) -> URL {        let base = (name as NSString).deletingPathExtension
+    nonisolated static func uniqueDestination(for name: String, in folder: URL) -> URL {
+        let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = folder.appendingPathComponent(name)
         var counter = 1

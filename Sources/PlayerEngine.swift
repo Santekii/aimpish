@@ -59,6 +59,17 @@ final class PlayerEngine: ObservableObject {
     private var generation = 0
     private var isGraphReady = false
     private var connectedFormat: AVAudioFormat?
+    private var artworkCache: [UUID: MPMediaItemArtwork] = [:]
+
+    private enum DefaultsKey {
+        static let eqGains = "player.eqGains"
+        static let eqEnabled = "player.eqEnabled"
+        static let preamp = "player.preamp"
+        static let balance = "player.balance"
+        static let rate = "player.rate"
+        static let pitch = "player.pitch"
+        static let volume = "player.volume"
+    }
 
     init() {
         eq = AVAudioUnitEQ(numberOfBands: Self.bandFrequencies.count)
@@ -67,13 +78,55 @@ final class PlayerEngine: ObservableObject {
         engine.attach(timePitch)
         engine.attach(balanceMixer)
 
+        // Remembered between launches (plain state, not an EQ preset).
+        loadPersistedState()
         configureBands()
         configureSession()
         configureRemoteCommands()
-        // Smoother pitch shifting and no phase-vocoder colouring when neutral.
-        timePitch.overlap = 8
+        // 32 is the maximum overlap of the time/pitch unit and gives the
+        // fewest artefacts whenever pitch or rate is actually shifted.
+        timePitch.overlap = 32
         updateTimePitch()
         applyEQ()
+    }
+
+    // MARK: - Persistence
+
+    private func loadPersistedState() {
+        let defaults = UserDefaults.standard
+        if let stored = defaults.array(forKey: DefaultsKey.eqGains) as? [Double],
+           stored.count == Self.controlFrequencies.count {
+            eqGains = stored.map { Float($0) }
+        }
+        if defaults.object(forKey: DefaultsKey.eqEnabled) != nil {
+            eqEnabled = defaults.bool(forKey: DefaultsKey.eqEnabled)
+        }
+        if defaults.object(forKey: DefaultsKey.preamp) != nil {
+            preamp = min(max(Float(defaults.double(forKey: DefaultsKey.preamp)), -15), 15)
+        }
+        if defaults.object(forKey: DefaultsKey.balance) != nil {
+            balance = min(max(Float(defaults.double(forKey: DefaultsKey.balance)), -1), 1)
+        }
+        if defaults.object(forKey: DefaultsKey.rate) != nil {
+            rate = min(max(Float(defaults.double(forKey: DefaultsKey.rate)), 0.25), 4)
+        }
+        if defaults.object(forKey: DefaultsKey.pitch) != nil {
+            pitchSemitones = min(max(Float(defaults.double(forKey: DefaultsKey.pitch)), -24), 24)
+        }
+        if defaults.object(forKey: DefaultsKey.volume) != nil {
+            volume = min(max(Float(defaults.double(forKey: DefaultsKey.volume)), 0), 1)
+        }
+    }
+
+    private func persistState() {
+        let defaults = UserDefaults.standard
+        defaults.set(eqGains.map { Double($0) }, forKey: DefaultsKey.eqGains)
+        defaults.set(eqEnabled, forKey: DefaultsKey.eqEnabled)
+        defaults.set(Double(preamp), forKey: DefaultsKey.preamp)
+        defaults.set(Double(balance), forKey: DefaultsKey.balance)
+        defaults.set(Double(rate), forKey: DefaultsKey.rate)
+        defaults.set(Double(pitchSemitones), forKey: DefaultsKey.pitch)
+        defaults.set(Double(volume), forKey: DefaultsKey.volume)
     }
 
     // MARK: - Playback API
@@ -175,11 +228,14 @@ final class PlayerEngine: ObservableObject {
     func setRate(_ value: Float) {
         rate = min(max(value, 0.25), 4.0)
         updateTimePitch()
+        persistState()
     }
 
     func setPitch(_ semitones: Float) {
-        pitchSemitones = min(max(semitones, -24), 24)
+        // Round to 0.01 st so slider float noise never reaches the audio unit.
+        pitchSemitones = (min(max(semitones, -24), 24) * 100).rounded() / 100
         updateTimePitch()
+        persistState()
     }
 
     /// The time/pitch unit is a phase vocoder: even at neutral settings it
@@ -202,26 +258,31 @@ final class PlayerEngine: ObservableObject {
         guard eqGains.indices.contains(index) else { return }
         eqGains[index] = min(max(gain, -15), 15)
         applyEQ()
+        persistState()
     }
 
     func setEQEnabled(_ enabled: Bool) {
         eqEnabled = enabled
         eq.bypass = !enabled
+        persistState()
     }
 
     func setPreamp(_ value: Float) {
         preamp = min(max(value, -15), 15)
         eq.globalGain = preamp
+        persistState()
     }
 
     func setBalance(_ value: Float) {
         balance = min(max(value, -1), 1)
         balanceMixer.pan = balance
+        persistState()
     }
 
     func setVolume(_ value: Float) {
         volume = min(max(value, 0), 1)
         engine.mainMixerNode.outputVolume = volume
+        persistState()
     }
 
     func updateMetadata(_ track: Track) {
@@ -238,6 +299,7 @@ final class PlayerEngine: ObservableObject {
         preamp = 0
         eq.globalGain = 0
         applyEQ()
+        persistState()
     }
 
     func applyPreset(gains: [Float], preamp: Float) {
@@ -246,6 +308,7 @@ final class PlayerEngine: ObservableObject {
         self.preamp = preamp
         eq.globalGain = preamp
         applyEQ()
+        persistState()
     }
 
     private func configureBands() {
@@ -264,6 +327,7 @@ final class PlayerEngine: ObservableObject {
         for (index, frequency) in Self.bandFrequencies.enumerated() {
             eq.bands[index].gain = interpolatedGain(at: frequency)
         }
+        eq.globalGain = preamp
         eq.bypass = !eqEnabled
     }
 
@@ -383,9 +447,7 @@ final class PlayerEngine: ObservableObject {
             }
         }
 
-        timePitch.rate = rate
-        timePitch.pitch = pitchSemitones * 100
-        timePitch.bypass = abs(rate - 1) < 0.001 && abs(pitchSemitones) < 0.001
+        updateTimePitch()
         player.play()
 
         isPlaying = true
@@ -497,8 +559,18 @@ final class PlayerEngine: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
 
-        if let data = track.artworkData, let image = UIImage(data: data) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        // Use the cached 720px thumbnail: decoding the original full-size
+        // artwork here blocked the main thread on every play / pause / seek.
+        if let data = track.artworkData, let image = ArtworkCache.shared.image(for: data) {
+            let artwork: MPMediaItemArtwork
+            if let cached = artworkCache[track.id] {
+                artwork = cached
+            } else {
+                artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                if artworkCache.count >= 24 { artworkCache.removeAll() }
+                artworkCache[track.id] = artwork
+            }
+            info[MPMediaItemPropertyArtwork] = artwork
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

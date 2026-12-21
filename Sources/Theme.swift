@@ -535,6 +535,32 @@ struct CoverPanelBackground: View {
     }
 }
 
+/// Bottom panel of the player: real Liquid Glass over the dark background,
+/// no cover art inside the glass.
+struct GlassPanelBackground: View {
+    var radius: CGFloat = 26
+
+    var body: some View {
+        let shape = TopRoundedRectangle(radius: radius)
+
+        ZStack {
+            shape.fill(Color(hex: 0x161418).opacity(0.82))
+
+            if #available(iOS 26.0, *) {
+                Color.clear
+                    .glassEffect(nativeGlass(clear: true), in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+
+            GlassSheen(radius: radius, strength: 0.85)
+
+            shape.stroke(Color.white.opacity(0.28), lineWidth: 1)
+        }
+        .clipShape(shape)
+    }
+}
+
 // MARK: - Shapes
 
 struct TopRoundedRectangle: Shape {

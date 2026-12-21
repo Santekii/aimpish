@@ -17,6 +17,9 @@ struct PlayerView: View {
     @EnvironmentObject private var app: AppState
     @State private var volumeHUD: Float?
     @State private var hudToken = 0
+    /// Live finger offset while dragging the cover, for a cheap transform-only
+    /// reaction (tilt on horizontal, dip on vertical). Resets on release.
+    @GestureState private var coverDrag: CGSize = .zero
 
     private var track: Track? { app.current }
     private var seed: String { track?.title ?? "Aimpish" }
@@ -46,20 +49,6 @@ struct PlayerView: View {
             if let volumeHUD {
                 volumeOverlay(volumeHUD)
             }
-        }
-        .overlay(alignment: .trailing) {
-            Color.clear
-                .frame(width: 24)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 10)
-                        .onEnded { value in
-                            if value.translation.width < -30 {
-                                app.showPlayerMenu = false
-                                app.page = 1
-                            }
-                        }
-                )
         }
     }
 
@@ -134,18 +123,28 @@ struct PlayerView: View {
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: app.promax ? CGFloat.infinity : 168)
+            .frame(maxWidth: .infinity)
             .overlay(CoverSheen(radius: 26))
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(.white.opacity(0.28), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
+            .offset(
+                x: max(-26, min(26, coverDrag.width * 0.16)),
+                y: max(-18, min(18, coverDrag.height * 0.10))
+            )
+            .rotationEffect(.degrees(Double(max(-7, min(7, coverDrag.width / 26)))))
+            .scaleEffect(1 - min(max(abs(coverDrag.width), abs(coverDrag.height)) / 1400, 0.05))
+            .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.72), value: coverDrag)
             .padding(.horizontal, 26)
             .padding(.top, 2)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 14)
+                    .updating($coverDrag) { value, state, _ in
+                        state = value.translation
+                    }
                     .onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
@@ -204,8 +203,10 @@ struct PlayerView: View {
                     app.showEQ = true
                 }
                 Spacer()
-                Button("\(rateText(app.player.rate)) / \(pitchText(app.player.pitchSemitones))") {
+                Button {
                     app.showTempoPitch = true
+                } label: {
+                    TempoPitchLabel(player: app.player)
                 }
             }
             .font(.system(size: 12))
@@ -218,7 +219,7 @@ struct PlayerView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 18)
         .background {
-            CoverPanelBackground(data: track?.artworkData, seed: seed, radius: 26)
+            GlassPanelBackground(radius: 26)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -353,6 +354,16 @@ struct WaveformView: View {
             )
         }
         .frame(height: 46)
+    }
+}
+
+/// Observes the audio engine directly so pitch/rate changes refresh only this
+/// label and never invalidate the whole page tree.
+struct TempoPitchLabel: View {
+    @ObservedObject var player: PlayerEngine
+
+    var body: some View {
+        Text("\(rateText(player.rate)) / \(pitchText(player.pitchSemitones))")
     }
 }
 

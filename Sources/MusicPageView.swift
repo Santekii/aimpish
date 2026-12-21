@@ -53,18 +53,12 @@ struct MusicPageView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Aimpish")
+            Theme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 header
                 if searchOpen { searchField }
                 content
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 30)
-                            .onEnded { value in
-                                handlePageSwipe(value)
-                            }
-                    )
             }
 
             if showMenu {
@@ -77,7 +71,10 @@ struct MusicPageView: View {
                     .padding(.trailing, 12)
             }
         }
+        .overlay(alignment: .bottom) { bottomPanel }
         .overlay(alignment: .bottomLeading) {
+            // Sits above the bottom panel (116pt tall + 18pt bottom inset) so it
+            // never underlaps the glass bar and always receives taps.
             if showFAB {
                 Button { showImporter = true } label: {
                     Image(systemName: "plus")
@@ -88,10 +85,9 @@ struct MusicPageView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 22)
-                .padding(.bottom, 89)
+                .padding(.bottom, 130)
             }
         }
-        .overlay(alignment: .bottom) { bottomPanel }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.audio],
@@ -128,7 +124,7 @@ struct MusicPageView: View {
         HStack(alignment: .top, spacing: 8) {
             GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
                 app.showPlayerMenu = false
-                app.page = 0
+                app.setPage(0)
             }
 
             VStack(spacing: 2) {
@@ -480,7 +476,7 @@ struct MusicPageView: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture { app.page = 0 }
+                    .onTapGesture { app.setPage(0) }
 
                 HStack(spacing: 14) {
                     Button { app.previous() } label: {
@@ -516,20 +512,5 @@ struct MusicPageView: View {
     private var miniTitle: String {
         guard let track = app.current else { return "Ничего не играет" }
         return track.artist.isEmpty ? track.title : "\(track.artist) — \(track.title)"
-    }
-
-    // MARK: - Swipes
-
-    private func handlePageSwipe(_ value: DragGesture.Value) {
-        let dx = value.translation.width
-        let dy = value.translation.height
-        guard abs(dx) > abs(dy) * 1.4, abs(dx) > 50 else { return }
-        app.showPlayerMenu = false
-        showMenu = false
-        if dx < 0 {
-            if app.page == 1, app.promax { app.page = 2 }
-        } else {
-            if app.page > 0 { app.page -= 1 }
-        }
     }
 }

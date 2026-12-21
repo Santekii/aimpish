@@ -9,13 +9,10 @@ struct LyricsView: View {
     @State private var candidates: [LyricsCandidate] = []
     @State private var searching = false
     @State private var hasSearched = false
-    @State private var showSearchOverride = false
     @State private var showPaste = false
     @State private var pasteText = ""
     @State private var showImporter = false
     @State private var errorText: String?
-    @State private var localEQ = false
-    @State private var localTempo = false
     @State private var lastScrolledIndex = -2
     @State private var currentLine = -1
 
@@ -24,7 +21,7 @@ struct LyricsView: View {
         guard let track else { return nil }
         return app.lyrics.doc(for: track)
     }
-    private var showSearch: Bool { doc == nil || showSearchOverride }
+    private var showSearch: Bool { doc == nil }
 
     var body: some View {
         ZStack {
@@ -73,51 +70,44 @@ struct LyricsView: View {
             }
         }
         .sheet(isPresented: $showPaste) { pasteSheet }
-        .fullScreenCover(isPresented: $localEQ) {
-            EQView().environmentObject(app)
-        }
-        .sheet(isPresented: $localTempo) {
-            TempoPitchView()
-                .environmentObject(app)
-                .preferredColorScheme(.dark)
-        }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        ZStack {
-            Text("Текст песни")
-                .font(.system(size: 15.5, weight: .semibold))
-                .foregroundStyle(.white)
+        HStack(spacing: 10) {
+            GlassIconButton(symbol: "arrow.left", size: 46, iconSize: 21) {
+                dismiss()
+            }
 
-            HStack {
-                GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
-                    dismiss()
-                }
-                Spacer()
-                if doc != nil {
-                    GlassIconButton(
-                        symbol: showSearchOverride ? "xmark" : "magnifyingglass",
-                        size: 38,
-                        iconSize: 17
-                    ) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            showSearchOverride.toggle()
-                        }
-                        if showSearchOverride {
-                            query = ""
-                            candidates = []
-                            hasSearched = false
-                        }
+            if let track {
+                CoverArt(data: track.artworkData, seed: track.title, radius: 9)
+                    .frame(width: 36, height: 36)
+                    .overlay(CoverSheen(radius: 9))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(.white.opacity(0.24), lineWidth: 1)
+                    )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track.artist.isEmpty ? track.displayTitle : track.artist)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if !track.artist.isEmpty {
+                        Text(track.displayTitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
                     }
-                } else {
-                    Color.clear.frame(width: 38, height: 38)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 58)
+        .frame(height: 62)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
         }
@@ -146,26 +136,6 @@ struct LyricsView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button { localEQ = true } label: {
-                Text("EQ")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 32)
-                    .glass(10)
-            }
-            .buttonStyle(.plain)
-
-            Button { localTempo = true } label: {
-                Text("\(rateText(app.player.rate)) / \(pitchText(app.player.pitchSemitones))")
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .frame(height: 32)
-                    .glass(10)
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -182,10 +152,8 @@ struct LyricsView: View {
     private func lyricsContent(_ track: Track, doc: LyricsDoc) -> some View {
         lyricsScroll(doc, currentIndex: currentLine)
             .overlay(alignment: .bottom) {
-                if doc.synced {
-                    offsetRow
-                        .padding(.bottom, 16)
-                }
+                offsetRow
+                    .padding(.bottom, 16)
             }
     }
 
@@ -229,7 +197,7 @@ struct LyricsView: View {
     private func lyricsScroll(_ doc: LyricsDoc, currentIndex: Int) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                LazyVStack(alignment: .center, spacing: 26) {
                     ForEach(Array(doc.lines.enumerated()), id: \.offset) { index, line in
                         Button {
                             if let time = line.time {
@@ -239,10 +207,10 @@ struct LyricsView: View {
                             Text(line.text.isEmpty ? "♪" : line.text)
                                 .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(.white)
-                                .multilineTextAlignment(.leading)
+                                .multilineTextAlignment(.center)
                                 .lineSpacing(3)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .scaleEffect(index == currentIndex ? 1 : 0.86, anchor: .leading)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .scaleEffect(index == currentIndex ? 1 : 0.86, anchor: .center)
                                 .opacity(lineOpacity(index, current: currentIndex))
                                 .animation(.spring(response: 0.46, dampingFraction: 0.84), value: currentIndex)
                                 .contentShape(Rectangle())
@@ -557,7 +525,6 @@ struct LyricsView: View {
                 candidates = []
                 query = ""
                 hasSearched = false
-                showSearchOverride = false
             } else {
                 errorText = "Не удалось получить текст с этой страницы"
             }
@@ -573,7 +540,6 @@ struct LyricsView: View {
         if app.current?.identity == track.identity {
             app.refreshActiveLyrics()
         }
-        showSearchOverride = false
         showPaste = false
         pasteText = ""
         candidates = []

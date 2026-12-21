@@ -16,20 +16,19 @@ private struct LyricsStripBody: View {
 
     var body: some View {
         let lines = app.stripLines()
-        let track = app.current
 
-        Button {
-            if let track {
+        // No lyrics (or nothing playing): keep the layout slot so the top bar
+        // stays balanced, but no glass blob at all.
+        if lines.hasCurrent, let track = app.current {
+            Button {
                 app.openLyrics(for: track)
-            }
-        } label: {
-            VStack(spacing: 0) {
-                if lines.hasCurrent {
+            } label: {
+                VStack(spacing: 0) {
                     Text(lines.top.isEmpty ? " " : lines.top)
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.62))
                         .frame(height: 18)
-                    Text(lines.current)
+                    Text(lines.current.isEmpty ? "♪" : lines.current)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(height: 20)
@@ -37,39 +36,33 @@ private struct LyricsStripBody: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.62))
                         .frame(height: 18)
-                } else {
-                    Text(track == nil ? "Aimpish" : "Текст не найден")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(height: 20)
-                    if track != nil {
-                        Text("нажмите, чтобы найти")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .frame(height: 18)
-                    }
                 }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.26),
-                        .init(color: .black, location: 0.74),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.26),
+                            .init(color: .black, location: 0.74),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            )
-            .glass(16)
-            .contentShape(Rectangle())
+                .glass(16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .allowsHitTesting(false)
         }
-        .buttonStyle(.plain)
     }
 }
 

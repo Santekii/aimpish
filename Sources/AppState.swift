@@ -46,7 +46,7 @@ final class AppState: ObservableObject {
     @Published var promax: Bool = UserDefaults.standard.object(forKey: "promax") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(promax, forKey: "promax")
-            if !promax, page == 2 { page = 1 }
+            if !promax, page == 2 { setPage(1) }
         }
     }
 
@@ -65,18 +65,20 @@ final class AppState: ObservableObject {
         apple = AppleMusicService()
 
         // Forward only the player state the UI actually renders.
-        // EQ/preamp/balance/volume are observed directly by their screens,
-        // so dragging EQ sliders never re-renders the three main pages.
+        // EQ/preamp/balance/volume/rate/pitch are observed directly by their
+        // screens (and the tiny pitch label), so dragging those sliders never
+        // re-renders the three main pages.
         Publishers.MergeMany(
             player.$current.map { _ in Void() }.eraseToAnyPublisher(),
             player.$isPlaying.map { _ in Void() }.eraseToAnyPublisher(),
             player.$duration.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$rate.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$pitchSemitones.map { _ in Void() }.eraseToAnyPublisher(),
             player.$shuffle.map { _ in Void() }.eraseToAnyPublisher(),
             player.$repeatMode.map { _ in Void() }.eraseToAnyPublisher(),
             apple.objectWillChange.eraseToAnyPublisher(),
-            lyrics.objectWillChange.eraseToAnyPublisher(),
+            // LyricsStore publishes on every auto-search step ("Поиск…",
+            // status text, cache writes). Forwarding that re-rendered all three
+            // pages mid-search; the active lyrics themselves are published
+            // through `activeLyrics` instead.
             presets.objectWillChange.eraseToAnyPublisher()
         )
         .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -242,11 +244,20 @@ final class AppState: ObservableObject {
         return false
     }
 
+    /// Central page switch so programmatic jumps (drawer, back arrows, mini
+    /// player) slide through the pager instead of snapping.
+    func setPage(_ value: Int) {
+        guard page != value else { return }
+        withAnimation(.easeInOut(duration: 0.26)) {
+            page = value
+        }
+    }
+
     func openPlaylist(_ selection: PlaylistSelection) {
         self.selection = selection
         selectedAlbum = nil
         drawerOpen = false
-        page = 1
+        setPage(1)
     }
 
     func exitAlbum() {

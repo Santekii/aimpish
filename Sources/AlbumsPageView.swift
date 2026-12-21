@@ -26,15 +26,6 @@ struct AlbumsPageView: View {
                 }
             } else {
                 gridPage
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 30)
-                            .onEnded { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                guard abs(dx) > abs(dy) * 1.4, abs(dx) > 50 else { return }
-                                if dx > 0 { app.page = 1 }
-                            }
-                    )
             }
         }
     }
@@ -94,7 +85,7 @@ struct AlbumsPageView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 8) {
             GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
-                app.page = 1
+                app.setPage(1)
             }
 
             VStack(spacing: 2) {

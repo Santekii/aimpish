@@ -3,23 +3,39 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var app = AppState()
 
+    /// Programmatic page switches (drawer, back arrows, mini player) slide
+    /// through the same native pager the user swipes.
+    private var pageSelection: Binding<Int> {
+        Binding(
+            get: { app.page },
+            set: { value in
+                guard value != app.page else { return }
+                withAnimation(.easeInOut(duration: 0.26)) {
+                    app.page = value
+                }
+            }
+        )
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                HStack(spacing: 0) {
+                // Native paging: UIKit-backed, interactive and far cheaper
+                // than animating an HStack offset with three glass pages.
+                TabView(selection: pageSelection) {
                     PlayerView()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                        .tag(0)
                     MusicPageView()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                        .tag(1)
                     if app.promax {
                         AlbumsPageView()
-                            .frame(width: geo.size.width, height: geo.size.height)
+                            .tag(2)
                     }
                 }
-                .offset(x: -CGFloat(app.page) * geo.size.width)
-                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: app.page)
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(width: geo.size.width, height: geo.size.height)
 
                 if app.drawerOpen {
                     DrawerView()
