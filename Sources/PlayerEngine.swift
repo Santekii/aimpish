@@ -44,21 +44,18 @@ final class PlayerEngine: ObservableObject {
     @Published var repeatMode: RepeatMode = .off
 
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
     private let eq: AVAudioUnitEQ
-    private let timePitch = AVAudioUnitTimePitch()
     private let balanceMixer = AVAudioMixerNode()
+    private var sourceNode: AVAudioSourceNode?
+    private var dsp: PitchTempoDSP?
 
-    private var file: AVAudioFile?
     private var sampleRate: Double = 44100
-    private var startFrame: AVAudioFramePosition = 0
     private var totalFrames: AVAudioFramePosition = 0
     private var queue: [Track] = []
     private var queueIndex = -1
     private var ticker: Timer?
-    private var generation = 0
     private var isGraphReady = false
-    private var connectedFormat: AVAudioFormat?
+    private var endHandled = false
     private var artworkCache: [UUID: MPMediaItemArtwork] = [:]
 
     private enum DefaultsKey {
@@ -73,9 +70,7 @@ final class PlayerEngine: ObservableObject {
 
     init() {
         eq = AVAudioUnitEQ(numberOfBands: Self.bandFrequencies.count)
-        engine.attach(player)
         engine.attach(eq)
-        engine.attach(timePitch)
         engine.attach(balanceMixer)
 
         // Remembered between launches (plain state, not an EQ preset).
@@ -83,10 +78,6 @@ final class PlayerEngine: ObservableObject {
         configureBands()
         configureSession()
         configureRemoteCommands()
-        // 32 is the maximum overlap of the time/pitch unit and gives the
-        // fewest artefacts whenever pitch or rate is actually shifted.
-        timePitch.overlap = 32
-        updateTimePitch()
         applyEQ()
     }
 
@@ -143,12 +134,23 @@ final class PlayerEngine: ObservableObject {
     }
 
     func togglePlayPause() {
-        guard file != nil else { return }
+        guard let dsp else { return }
         if isPlaying {
-            player.pause()
+            engine.pause()
             isPlaying = false
+            let snap = dsp.snapshot()
+            let value = max(0, min(snap.frame / sampleRate, duration))
+            position = value
+            onPosition?(value)
             stopTicker()
         } else {
+            let snap = dsp.snapshot()
+            if snap.finished || endHandled {
+                dsp.seek(toFrame: 0)
+                position = 0
+                onPosition?(0)
+                endHandled = false
+            }
             startPlayback()
         }
         updateNowPlaying()
@@ -209,17 +211,13 @@ final class PlayerEngine: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
-        guard file != nil else { return }
-        let wasPlaying = isPlaying
+        guard let dsp else { return }
         let clamped = max(0, min(time, duration))
-        startFrame = AVAudioFramePosition(clamped * sampleRate)
+        let frame = AVAudioFramePosition(clamped * sampleRate)
         position = clamped
+        endHandled = false
         onPosition?(clamped)
-        generation += 1
-        player.stop()
-        if wasPlaying {
-            startPlayback()
-        }
+        dsp.seek(toFrame: frame)
         updateNowPlaying()
     }
 
@@ -227,24 +225,15 @@ final class PlayerEngine: ObservableObject {
 
     func setRate(_ value: Float) {
         rate = min(max(value, 0.25), 4.0)
-        updateTimePitch()
+        dsp?.setParameters(rate: rate, pitch: pitchSemitones)
         persistState()
     }
 
     func setPitch(_ semitones: Float) {
-        // Round to 0.01 st so slider float noise never reaches the audio unit.
+        // Round to 0.01 st so slider float noise never reaches the DSP.
         pitchSemitones = (min(max(semitones, -24), 24) * 100).rounded() / 100
-        updateTimePitch()
+        dsp?.setParameters(rate: rate, pitch: pitchSemitones)
         persistState()
-    }
-
-    /// The time/pitch unit is a phase vocoder: even at neutral settings it
-    /// colours the sound ("canned" audio). Bypass it unless it is needed.
-    private func updateTimePitch() {
-        timePitch.rate = rate
-        timePitch.pitch = pitchSemitones * 100
-        let neutral = abs(rate - 1) < 0.001 && abs(pitchSemitones) < 0.001
-        timePitch.bypass = neutral
     }
 
     func resetTempoAndPitch() {
@@ -359,66 +348,65 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    private func configureGraph(format: AVAudioFormat) {
-        if isGraphReady, let connectedFormat, Self.sameFormat(connectedFormat, format) {
-            engine.mainMixerNode.outputVolume = volume
-            balanceMixer.pan = balance
-            if !engine.isRunning {
-                try? engine.start()
-            }
-            return
-        }
-
+    /// Rebuilds `source -> EQ -> balance -> main mixer` for the file's format
+    /// and starts the engine. The source node pulls audio from `PitchTempoDSP`.
+    private func configureGraph(format: AVAudioFormat, dsp: PitchTempoDSP) {
         if isGraphReady {
             engine.stop()
-            engine.disconnectNodeOutput(player)
+            if let old = sourceNode {
+                engine.disconnectNodeOutput(old)
+                engine.detach(old)
+                sourceNode = nil
+            }
             engine.disconnectNodeOutput(eq)
-            engine.disconnectNodeOutput(timePitch)
             engine.disconnectNodeOutput(balanceMixer)
         }
 
-        engine.connect(player, to: eq, format: format)
-        engine.connect(eq, to: timePitch, format: format)
-        engine.connect(timePitch, to: balanceMixer, format: format)
+        let source = AVAudioSourceNode(format: format) { [dsp] isSilence, _, frames, ablPtr in
+            let abl = UnsafeMutableAudioBufferListPointer(ablPtr)
+            return dsp.render(isSilence: isSilence, abl: abl, frames: Int(frames))
+        }
+        sourceNode = source
+        engine.attach(source)
+        engine.connect(source, to: eq, format: format)
+        engine.connect(eq, to: balanceMixer, format: format)
         engine.connect(balanceMixer, to: engine.mainMixerNode, format: format)
-
+        engine.mainMixerNode.outputVolume = volume
+        balanceMixer.pan = balance
+        engine.prepare()
         do {
             try engine.start()
         } catch {
             print("engine start error: \(error)")
         }
         isGraphReady = true
-        connectedFormat = format
-        engine.mainMixerNode.outputVolume = volume
-        balanceMixer.pan = balance
-    }
-
-    private static func sameFormat(_ lhs: AVAudioFormat, _ rhs: AVAudioFormat) -> Bool {
-        lhs.sampleRate == rhs.sampleRate
-            && lhs.channelCount == rhs.channelCount
-            && lhs.commonFormat == rhs.commonFormat
-            && lhs.isInterleaved == rhs.isInterleaved
     }
 
     // MARK: - Loading
 
     private func load(_ track: Track) {
         guard let url = track.url else { return }
-        player.stop()
         stopTicker()
+        isPlaying = false
+        endHandled = false
+        if isGraphReady { engine.pause() }
 
         do {
             let audioFile = try AVAudioFile(forReading: url)
-            file = audioFile
-            sampleRate = audioFile.processingFormat.sampleRate
+            let fmt = audioFile.processingFormat
+            guard let newDSP = PitchTempoDSP(file: audioFile, rate: rate, pitch: pitchSemitones) else {
+                print("unsupported audio format for \(track.title)")
+                return
+            }
+            dsp = newDSP
+            sampleRate = fmt.sampleRate
             totalFrames = audioFile.length
-            startFrame = 0
             current = track
             duration = Double(totalFrames) / sampleRate
             position = 0
             onPosition?(0)
 
-            configureGraph(format: audioFile.processingFormat)
+            configureGraph(format: fmt, dsp: newDSP)
             startPlayback()
             updateNowPlaying()
         } catch {
@@ -427,39 +415,26 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func startPlayback() {
-        guard let file else { return }
-        let remaining = totalFrames - startFrame
-        guard remaining > 0 else { return }
-
-        generation += 1
-        let token = generation
-
-        player.stop()
-        player.scheduleSegment(
-            file,
-            startingFrame: startFrame,
-            frameCount: AVAudioFrameCount(remaining),
-            at: nil
-        ) { [weak self] in
-            Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                self.handleTrackEnd()
+        guard dsp != nil else { return }
+        if !engine.isRunning {
+            do {
+                try engine.start()
+            } catch {
+                print("engine start error: \(error)")
             }
         }
-
-        updateTimePitch()
-        player.play()
-
         isPlaying = true
         startTicker()
     }
 
     private func handleTrackEnd() {
+        endHandled = true
         switch repeatMode {
         case .one:
-            startFrame = 0
+            endHandled = false
             position = 0
             onPosition?(0)
+            dsp?.seek(toFrame: 0)
             startPlayback()
         case .all:
             if queueIndex + 1 < queue.count {
@@ -475,6 +450,7 @@ final class PlayerEngine: ObservableObject {
                 load(queue[queueIndex])
             } else {
                 isPlaying = false
+                engine.pause()
                 position = duration
                 onPosition?(duration)
                 stopTicker()
@@ -487,7 +463,7 @@ final class PlayerEngine: ObservableObject {
 
     private func startTicker() {
         stopTicker()
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
     }
@@ -498,16 +474,14 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func tick() {
-        guard isPlaying,
-              let nodeTime = player.lastRenderTime,
-              let playerTime = player.playerTime(forNodeTime: nodeTime),
-              playerTime.sampleRate > 0 else { return }
-
-        let offset = Double(startFrame) / sampleRate
-        let seconds = offset + Double(playerTime.sampleTime) / playerTime.sampleRate
-        let value = max(0, min(seconds, duration))
+        guard isPlaying, let dsp else { return }
+        let snap = dsp.snapshot()
+        let value = max(0, min(snap.frame / sampleRate, duration))
         position = value
         onPosition?(value)
+        if snap.finished && !endHandled {
+            handleTrackEnd()
+        }
     }
 
     // MARK: - Lock screen
