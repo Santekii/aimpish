@@ -89,8 +89,13 @@ struct DrawerView: View {
             HStack {
                 Spacer()
                 GlassIconButton(symbol: "gearshape", size: 38, iconSize: 17) {
-                    close()
-                    app.showSettings = true
+                    // Close the drawer first and present settings on the next
+                    // runloop turn: presenting while the drawer transition
+                    // is in flight swallowed the first taps.
+                    app.drawerOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        app.showSettings = true
+                    }
                 }
             }
             .padding(.trailing, 14)
@@ -140,32 +145,45 @@ struct DrawerView: View {
         onSelect: @escaping () -> Void,
         onDelete: (() -> Void)?
     ) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(active ? Theme.pink : Color.white.opacity(0.85))
-                .frame(width: 24)
+        HStack(spacing: 0) {
+            // Selection is its own Button so the nested delete control never
+            // competes with a row-wide tap gesture (which sometimes swallowed
+            // the first tap or fired both actions).
+            Button(action: onSelect) {
+                HStack(spacing: 14) {
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(active ? Theme.pink : Color.white.opacity(0.85))
+                        .frame(width: 24)
 
-            Text(name)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(active ? Theme.pink : Color.white)
-                .lineLimit(1)
+                    Text(name)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(active ? Theme.pink : Color.white)
+                        .lineLimit(1)
 
-            Spacer(minLength: 4)
+                    Spacer(minLength: 4)
+                }
+                .padding(.leading, 18)
+                .frame(height: 62)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             if deletable, let onDelete {
                 Button(action: onDelete) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.72))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 62)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.trailing, 6)
+            } else {
+                Spacer().frame(width: 12)
             }
         }
-        .padding(.horizontal, 18)
-        .frame(height: 62)
         .background {
             if active {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -185,10 +203,9 @@ struct DrawerView: View {
                             .strokeBorder(Theme.pink.opacity(0.26), lineWidth: 1)
                     )
                     .padding(.horizontal, 8)
+                    .allowsHitTesting(false)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
     }
 
     private func choose(_ selection: PlaylistSelection) {

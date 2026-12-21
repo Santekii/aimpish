@@ -39,11 +39,11 @@ private struct EQScreen: View {
                 header
                 preampSection
 
-                EQCurveView(player: player)
+                EQBandBank(player: player)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .glass(18)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
 
                 bottomSection
             }
@@ -219,17 +219,22 @@ private struct EQScreen: View {
     // MARK: - Bottom
 
     private var bottomSection: some View {
-        VStack(spacing: 16) {
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { player.eqEnabled },
-                    set: { player.setEQEnabled($0) }
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Эквалайзер")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white)
+                Spacer()
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { player.eqEnabled },
+                        set: { player.setEQEnabled($0) }
+                    )
                 )
-            )
-            .labelsHidden()
-            .tint(Theme.pink)
-            .frame(maxWidth: .infinity, alignment: .leading)
+                .labelsHidden()
+                .tint(Theme.pink)
+            }
 
             VStack(spacing: 7) {
                 HStack(spacing: 10) {
@@ -259,86 +264,134 @@ private struct EQScreen: View {
     }
 }
 
-// MARK: - Curve
+// MARK: - 31-band bank
 
-struct EQCurveView: View {
+/// Horizontally scrollable strip of 31 vertical 1/3-octave sliders. Vertical
+/// drags edit the band, horizontal drags scroll the strip (the gesture locks
+/// its axis after the first few points so the two never fight).
+struct EQBandBank: View {
     @ObservedObject var player: PlayerEngine
 
     private let labels = PlayerEngine.controlLabels
-    private let leftInset: CGFloat = 50
-    private let rightInset: CGFloat = 58
 
     var body: some View {
-        GeometryReader { geo in
-            let n = labels.count
-            let height = max(geo.size.height, 1)
-            let width = geo.size.width
-            let plotWidth = max(width - leftInset - rightInset, 1)
-            let centerX = leftInset + plotWidth / 2
-            let gains = player.eqGains
-
-            Canvas { context, size in
-                let h = max(size.height, 1)
-                let ys = (0..<n).map { (CGFloat($0) + 0.5) / CGFloat(n) * h }
-                let xs = (0..<n).map { index -> CGFloat in
-                    let value = index < gains.count ? CGFloat(gains[index]) / 15 : 0
-                    return centerX + value * (plotWidth / 2)
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Text("31 полоса · 1/3 октавы")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(hex: 0xA8A8A8))
+                Spacer()
+                Text("±15 дБ")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(Color(hex: 0x8F8F8F))
+                Button("Сброс") {
+                    player.resetEQ()
                 }
-
-                var axis = Path()
-                axis.move(to: CGPoint(x: centerX, y: 4))
-                axis.addLine(to: CGPoint(x: centerX, y: h - 4))
-                context.stroke(axis, with: .color(Color.white.opacity(0.42)), lineWidth: 1)
-
-                var curve = Path()
-                curve.move(to: CGPoint(x: xs[0], y: ys[0]))
-                for index in 1..<n {
-                    curve.addLine(to: CGPoint(x: xs[index], y: ys[index]))
-                }
-                context.stroke(
-                    curve,
-                    with: .color(Theme.pink),
-                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
-                )
-
-                for index in 0..<n {
-                    let freq = Text(labels[index])
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundColor(Color(hex: 0xC9C9C9))
-                    context.draw(freq, at: CGPoint(x: 26, y: ys[index]), anchor: .center)
-
-                    let gain = index < gains.count ? gains[index] : 0
-                    let gainText = Text(Self.gainLabel(gain))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundColor(Color(hex: 0xC9C9C9))
-                    context.draw(gainText, at: CGPoint(x: size.width - 28, y: ys[index]), anchor: .center)
-                }
-
-                var dots = context
-                dots.addFilter(.shadow(color: Theme.pink.opacity(0.45), radius: 3))
-                for index in 0..<n {
-                    let rect = CGRect(x: xs[index] - 5, y: ys[index] - 5, width: 10, height: 10)
-                    let circle = Path(ellipseIn: rect)
-                    dots.fill(circle, with: .color(Theme.pink))
-                    dots.stroke(circle, with: .color(Color.white.opacity(0.55)), lineWidth: 0.7)
-                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.pink)
+                .buttonStyle(.plain)
             }
-            .frame(width: width, height: height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let index = min(n - 1, max(0, Int(value.location.y / height * CGFloat(n))))
-                        let fraction = (value.location.x - centerX) / (plotWidth / 2)
-                        let gain = Float(max(-1, min(1, fraction)) * 15)
-                        player.setGain(gain, at: index)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .center, spacing: 0) {
+                    ForEach(0..<labels.count, id: \.self) { index in
+                        EQBandColumn(player: player, index: index, label: labels[index])
                     }
-            )
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+                .padding(.top, 2)
+            }
         }
     }
+}
 
-    private static func gainLabel(_ gain: Float) -> String {
-        if abs(gain) < 0.05 { return "0.0" }
+private struct EQBandColumn: View {
+    @ObservedObject var player: PlayerEngine
+    let index: Int
+    let label: String
+
+    /// 0 = undecided, 1 = vertical (edit gain), 2 = horizontal (scroll strip).
+    @State private var dragMode = 0
+
+    private var gain: Float {
+        index < player.eqGains.count ? player.eqGains[index] : 0
+    }
+
+    var body: some View {
+        let value = min(max(gain, -15), 15)
+        let norm = CGFloat((value + 15) / 30)
+        let active = abs(value) >= 0.05
+
+        VStack(spacing: 3) {
+            Text(Self.gainText(value))
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(active ? Theme.pink : Color.white.opacity(0.5))
+                .frame(height: 12)
+
+            GeometryReader { geo in
+                let width = geo.size.width
+                let height = max(geo.size.height, 1)
+                let inset: CGFloat = 9
+                let usable = max(height - inset * 2, 1)
+                let centerY = inset + usable / 2
+                let knobY = inset + usable * (1 - norm)
+
+                ZStack {
+                    Capsule()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 5, height: usable)
+                        .position(x: width / 2, y: centerY)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: width - 10, height: 1)
+                        .position(x: width / 2, y: centerY)
+                    Capsule()
+                        .fill(Theme.pink.opacity(0.72))
+                        .frame(width: 5, height: max(0, abs(centerY - knobY)))
+                        .position(x: width / 2, y: (centerY + knobY) / 2)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 14, height: 14)
+                        .overlay(
+                            Circle().strokeBorder(Theme.pink.opacity(0.9), lineWidth: 2)
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .position(x: width / 2, y: knobY)
+                }
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            let t = drag.translation
+                            if dragMode == 0 {
+                                guard abs(t.width) >= 3 || abs(t.height) >= 3 else { return }
+                                dragMode = abs(t.height) >= abs(t.width) ? 1 : 2
+                            }
+                            guard dragMode == 1 else { return }
+                            let y = min(max(drag.location.y, inset), inset + usable)
+                            let n = 1 - (y - inset) / usable
+                            let snapped = (((Float(n) * 30 - 15) * 10).rounded()) / 10
+                            if abs(snapped - gain) > 0.001 {
+                                player.setGain(snapped, at: index)
+                            }
+                        }
+                        .onEnded { _ in dragMode = 0 }
+                )
+            }
+
+            Text(label)
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(Color(hex: 0xB8B8B8))
+                .frame(height: 12)
+        }
+        .frame(width: 38)
+    }
+
+    private static func gainText(_ gain: Float) -> String {
+        if abs(gain) < 0.05 { return "0" }
         return String(format: "%+.1f", gain).replacingOccurrences(of: ".", with: ",")
     }
 }

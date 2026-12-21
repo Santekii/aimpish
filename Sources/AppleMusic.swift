@@ -15,10 +15,12 @@ final class AppleMusicService: ObservableObject {
     /// Called on playback-head changes; AppState forwards it to PlaybackClock.
     var onPosition: ((TimeInterval) -> Void)?
 
-    private let player = MPMusicPlayerController.applicationQueuePlayer
+    nonisolated(unsafe) private let player = MPMusicPlayerController.applicationQueuePlayer
     private var itemsByID: [UUID: MPMediaItem] = [:]
     private var timer: Timer?
     private var pendingPlay: (track: Track, queue: [Track])?
+    private var pollInFlight = false
+    private let pollQueue = DispatchQueue(label: "com.aimpish.apple.poll", qos: .userInteractive)
 
     init() {
         authorized = MPMediaLibrary.authorizationStatus() == .authorized
@@ -167,41 +169,62 @@ final class AppleMusicService: ObservableObject {
 
     private func syncNowPlaying() {
         guard let item = player.nowPlayingItem else {
-            nowPlaying = nil
-            isPlaying = false
+            if nowPlaying != nil { nowPlaying = nil }
+            if isPlaying { isPlaying = false }
             position = 0
-            duration = 0
+            if duration != 0 { duration = 0 }
+            onPosition?(0)
             return
         }
         let id = Self.trackID(for: item.persistentID)
-        nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item, artwork: nil)
-        duration = item.playbackDuration
+        // Only touch @Published properties when the value really changed:
+        // every redundant publish re-rendered the complete UI.
+        if nowPlaying?.id != id || nowPlaying == nil {
+            nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item, artwork: nil)
+        }
+        let newDuration = item.playbackDuration
+        if abs(duration - newDuration) > 0.05 { duration = newDuration }
         let time = player.currentPlaybackTime
         position = time
         onPosition?(time)
-        isPlaying = player.playbackState == .playing
+        let playing = player.playbackState == .playing
+        if isPlaying != playing { isPlaying = playing }
     }
 
     private func startTimer() {
         timer?.invalidate()
-        let newTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let newTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
-        newTimer.tolerance = 0.12
+        newTimer.tolerance = 0.2
+        RunLoop.main.add(newTimer, forMode: .common)
         timer = newTimer
     }
 
     private func poll() {
-        // MPMusicPlayerController calls are synchronous XPC round-trips. Only
-        // poll while something is actually playing; when paused, state changes
-        // arrive through the player notifications instead of a 2 Hz hitch.
+        // MPMusicPlayerController calls are synchronous XPC round-trips that
+        // can block for tens of milliseconds. Poll only while playing and do
+        // the two reads on a background queue, then publish on the main actor.
+        guard isPlaying, nowPlaying != nil, !pollInFlight else { return }
+        pollInFlight = true
+        let player = self.player
+        pollQueue.async { [weak self] in
+            let time = player.currentPlaybackTime
+            let playing = player.playbackState == .playing
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pollInFlight = false
+                self.applyPoll(time: time, playing: playing)
+            }
+        }
+    }
+
+    private func applyPoll(time: TimeInterval, playing: Bool) {
         guard isPlaying, nowPlaying != nil else { return }
-        let time = player.currentPlaybackTime
-        if position != time {
+        if abs(position - time) > 0.001 {
             position = time
             onPosition?(time)
         }
-        let playing = player.playbackState == .playing
         if isPlaying != playing {
             isPlaying = playing
         }

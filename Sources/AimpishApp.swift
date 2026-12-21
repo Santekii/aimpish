@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct AimpishApp: App {
+struct ObeliskApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

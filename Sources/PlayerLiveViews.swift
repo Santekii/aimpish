@@ -13,6 +13,12 @@ struct LyricsStripView: View {
 private struct LyricsStripBody: View {
     @EnvironmentObject private var app: AppState
     @ObservedObject var clock: PlaybackClock
+    @AppStorage("lyricsScript") private var scriptRaw = LyricsScript.original.rawValue
+
+    private func shown(_ text: String, placeholder: String) -> String {
+        guard !text.isEmpty else { return placeholder }
+        return Transliteration.render(text, as: LyricsScript(rawValue: scriptRaw) ?? .original)
+    }
 
     var body: some View {
         let lines = app.stripLines()
@@ -24,15 +30,15 @@ private struct LyricsStripBody: View {
                 app.openLyrics(for: track)
             } label: {
                 VStack(spacing: 0) {
-                    Text(lines.top.isEmpty ? " " : lines.top)
+                    Text(shown(lines.top, placeholder: " "))
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.62))
                         .frame(height: 18)
-                    Text(lines.current.isEmpty ? "♪" : lines.current)
+                    Text(shown(lines.current, placeholder: "♪"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(height: 20)
-                    Text(lines.bottom.isEmpty ? " " : lines.bottom)
+                    Text(shown(lines.bottom, placeholder: " "))
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.62))
                         .frame(height: 18)

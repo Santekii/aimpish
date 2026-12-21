@@ -265,6 +265,48 @@ final class Library: ObservableObject {
         }
     }
 
+    // MARK: - Restore broken songs
+
+    /// Re-encodes a broken local file into a clean, seekable M4A and replaces
+    /// the library entry (keeping its id, position and metadata). The damaged
+    /// original is removed only after the new file has been verified.
+    func restore(_ track: Track) async -> Track? {
+        guard track.source == .local, let url = track.url else { return nil }
+        let folder = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent
+        let destination = Self.uniqueDestination(for: "\(base) (восстановлено).m4a", in: folder)
+
+        let ok = await MediaRecovery.recover(from: url, to: destination)
+        guard ok else {
+            try? FileManager.default.removeItem(at: destination)
+            return nil
+        }
+
+        let fresh = await Task.detached(priority: .userInitiated) {
+            Self.makeTrack(for: destination)
+        }.value
+        guard fresh.duration > 0 else {
+            try? FileManager.default.removeItem(at: destination)
+            return nil
+        }
+
+        var updated = track
+        updated.url = destination
+        updated.format = fresh.format
+        updated.sampleRate = fresh.sampleRate
+        updated.bitrate = fresh.bitrate
+        updated.channels = fresh.channels
+        updated.fileSize = fresh.fileSize
+        updated.duration = fresh.duration
+        updateTrack(updated)
+
+        if url.path != destination.path {
+            try? FileManager.default.removeItem(at: url)
+        }
+        rescan()
+        return updated
+    }
+
     // MARK: - Files
 
     // MARK: - Cover files (kept out of library.json)

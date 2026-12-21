@@ -45,7 +45,10 @@ final class PitchTempoDSP {
     let totalFrames: Int64
     let channels: Int
 
-    private let file: AVAudioFile
+    private let file: AVAudioFile?
+    private let pcmData: UnsafeMutablePointer<Float>?
+    private let pcmFrames: Int64
+    private let pcmStride: Int
     private let scratch: AVAudioPCMBuffer
     private let ioChunk = 8192
 
@@ -118,21 +121,156 @@ final class PitchTempoDSP {
 
     // MARK: - Lifecycle
 
-    init?(file: AVAudioFile, rate: Float, pitch: Float) {
+    /// Result of preparing a file off the main thread: the DSP already owns
+    /// its (preloaded) audio, so graph setup on the main actor is cheap.
+    struct Prepared {
+        let dsp: PitchTempoDSP
+        let format: AVAudioFormat
+        let sampleRate: Double
+        let duration: TimeInterval
+    }
+
+    /// Keeps preloading bounded: roughly 160 MB of Float samples (about 8
+    /// minutes of 44.1 kHz stereo). Longer files use the streaming fallback.
+    static let preloadByteLimit = 160 * 1024 * 1024
+
+    convenience init?(file: AVAudioFile, rate: Float, pitch: Float) {
+        self.init(
+            file: file,
+            pcm: nil,
+            pcmFrames: 0,
+            pcmStride: 0,
+            format: file.processingFormat,
+            rate: rate,
+            pitch: pitch
+        )
+    }
+
+    convenience init?(
+        pcm: UnsafeMutablePointer<Float>,
+        pcmFrames: Int64,
+        pcmStride: Int,
+        format: AVAudioFormat,
+        rate: Float,
+        pitch: Float
+    ) {
+        self.init(
+            file: nil,
+            pcm: pcm,
+            pcmFrames: pcmFrames,
+            pcmStride: pcmStride,
+            format: format,
+            rate: rate,
+            pitch: pitch
+        )
+    }
+
+    /// Reads the whole file into a contiguous Float buffer off the render
+    /// thread, so playback never performs file I/O inside the audio callback.
+    static func preload(
+        url: URL
+    ) -> (pcm: UnsafeMutablePointer<Float>, frames: Int64, stride: Int, format: AVAudioFormat)? {
+        guard let file = try? AVAudioFile(forReading: url) else { return nil }
         let fmt = file.processingFormat
         let sr = fmt.sampleRate
         let ch = Int(fmt.channelCount)
         guard sr >= 8000, ch >= 1, ch <= 8,
-              fmt.commonFormat == .pcmFormatFloat32, !fmt.isInterleaved,
-              let scratch = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 8192) else {
+              fmt.commonFormat == .pcmFormatFloat32, !fmt.isInterleaved else { return nil }
+        let capacity = Int64(file.length)
+        let maxFrames = Int64(preloadByteLimit / max(1, ch * MemoryLayout<Float>.size))
+        guard capacity > 0, capacity <= maxFrames else { return nil }
+        guard let scratch = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(ioChunkSize)) else {
+            return nil
+        }
+        let stride = Int(capacity)
+        let buf = UnsafeMutablePointer<Float>.allocate(capacity: stride * ch)
+        var written = 0
+        while true {
+            scratch.frameLength = 0
+            do {
+                try file.read(into: scratch, frameCount: AVAudioFrameCount(ioChunkSize))
+            } catch {
+                break
+            }
+            let got = Int(scratch.frameLength)
+            if got <= 0 { break }
+            guard written + got <= stride, let src = scratch.floatChannelData else { break }
+            let srcCh = Int(scratch.format.channelCount)
+            for c in 0..<ch {
+                let s = src[min(c, max(0, srcCh - 1))]
+                let d = buf + c * stride + written
+                d.update(from: s, count: got)
+            }
+            written += got
+            if got < ioChunkSize { break }
+        }
+        guard written > 0 else {
+            buf.deallocate()
+            return nil
+        }
+        return (buf, Int64(written), stride, fmt)
+    }
+
+    private static let ioChunkSize = 32768
+
+    /// Prepares a local file for playback on a background thread.
+    static func prepare(url: URL, rate: Float, pitch: Float) -> Prepared? {
+        if let pre = preload(url: url) {
+            if let dsp = PitchTempoDSP(
+                pcm: pre.pcm,
+                pcmFrames: pre.frames,
+                pcmStride: pre.stride,
+                format: pre.format,
+                rate: rate,
+                pitch: pitch
+            ) {
+                return Prepared(
+                    dsp: dsp,
+                    format: pre.format,
+                    sampleRate: pre.format.sampleRate,
+                    duration: Double(pre.frames) / pre.format.sampleRate
+                )
+            }
+            pre.pcm.deallocate()
+        }
+        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+        let fmt = file.processingFormat
+        guard let dsp = PitchTempoDSP(file: file, rate: rate, pitch: pitch) else { return nil }
+        let sr = fmt.sampleRate
+        return Prepared(
+            dsp: dsp,
+            format: fmt,
+            sampleRate: sr,
+            duration: sr > 0 ? Double(file.length) / sr : 0
+        )
+    }
+
+    private init?(
+        file: AVAudioFile?,
+        pcm: UnsafeMutablePointer<Float>?,
+        pcmFrames: Int64,
+        pcmStride: Int,
+        format: AVAudioFormat,
+        rate: Float,
+        pitch: Float
+    ) {
+        let sr = format.sampleRate
+        let ch = Int(format.channelCount)
+        let total = pcm != nil ? pcmFrames : (file?.length ?? 0)
+        guard sr >= 8000, ch >= 1, ch <= 8, total > 0,
+              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
+              let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
             return nil
         }
 
         self.file = file
+        self.pcmData = pcm
+        self.pcmFrames = pcmFrames
+        self.pcmStride = pcmStride
         self.scratch = scratch
         self.sampleRate = sr
         self.channels = ch
-        self.totalFrames = file.length
+        self.totalFrames = total
         self.overlap = max(16, Int(sr * 0.012))
         self.cacheCap = max(32768, Int(sr * 0.12) + 512)
         self.cacheMono = ch
@@ -181,6 +319,7 @@ final class PitchTempoDSP {
         ringData.deallocate()
         midData.deallocate()
         midMono.deallocate()
+        pcmData?.deallocate()
     }
 
     private static func isNeutral(rate: Float, pitch: Float) -> Bool {
@@ -640,6 +779,35 @@ final class PitchTempoDSP {
             cacheCount = 0
         }
 
+        if let pcm = pcmData {
+            // Render-thread reads come straight from memory: no syscalls, no
+            // AVAudioFile seeks inside the real-time audio callback.
+            while Int64(cacheCount) < need {
+                let readPos = cacheStart + Int64(cacheCount)
+                guard readPos >= 0, readPos < pcmFrames else { break }
+                let want = Int(min(Int64(need) - Int64(cacheCount), pcmFrames - readPos))
+                guard want > 0 else { break }
+                let dstBase = cacheCount
+                let srcBase = Int(readPos)
+                for c in 0..<channels {
+                    let dst = cacheData + c * cacheCap + dstBase
+                    dst.update(from: pcm + c * pcmStride + srcBase, count: want)
+                }
+                let mono = cacheData + cacheMono * cacheCap + dstBase
+                if channels == 1 {
+                    mono.update(from: cacheData + dstBase, count: want)
+                } else {
+                    let l = cacheData + dstBase
+                    let r = cacheData + cacheCap + dstBase
+                    for i in 0..<want { mono[i] = 0.5 * (l[i] + r[i]) }
+                }
+                cacheCount += want
+            }
+            let haveEnd = cacheStart + Int64(cacheCount)
+            return max(0, min(Int(haveEnd - start), wantCount))
+        }
+
+        guard let file = file else { return 0 }
         while Int64(cacheCount) < need {
             let want = Int(min(Int64(ioChunk), need - Int64(cacheCount)))
             let readPos = cacheStart + Int64(cacheCount)

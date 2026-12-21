@@ -18,7 +18,7 @@ struct TempoPitchView: View {
         ZStack {
             AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Темп")
 
-            VStack(spacing: 20) {
+            VStack(spacing: 14) {
                 Text("Темп и тональность")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
@@ -32,7 +32,7 @@ struct TempoPitchView: View {
                         .padding(.horizontal, 26)
                 }
 
-                VStack(spacing: 18) {
+                VStack(spacing: 12) {
                     sliderBlock(
                         title: "Тональность: \(pitchText(pitch))",
                         value: Binding(
@@ -42,10 +42,12 @@ struct TempoPitchView: View {
                                 if available { app.player.setPitch(pitch) }
                             }
                         ),
-                        range: -14...14,
+                        range: -15...15,
                         step: 0.1,
-                        leading: "−14st",
-                        trailing: "+14st"
+                        leading: "−15st",
+                        trailing: "+15st",
+                        minus: { changePitch(-0.7) },
+                        plus: { changePitch(0.7) }
                     )
 
                     sliderBlock(
@@ -60,7 +62,9 @@ struct TempoPitchView: View {
                         range: 0.5...2.0,
                         step: 0.01,
                         leading: "x0,5",
-                        trailing: "x2"
+                        trailing: "x2",
+                        minus: { changeRate(-0.5) },
+                        plus: { changeRate(0.5) }
                     )
                 }
                 .opacity(available ? 1 : 0.35)
@@ -90,19 +94,31 @@ struct TempoPitchView: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
         }
-        .presentationDetents([.height(420)])
+        .presentationDetents([.height(470)])
         .presentationDragIndicator(.visible)
         .onAppear {
             guard !loaded else { return }
             loaded = true
             initialPitch = app.player.pitchSemitones
             initialRate = app.player.rate
-            pitch = initialPitch
-            rate = initialRate
+            pitch = min(max(initialPitch, -15), 15)
+            rate = min(max(initialRate, 0.5), 2.0)
         }
+    }
+
+    private func changePitch(_ delta: Float) {
+        let next = min(max(pitch + delta, -15), 15)
+        pitch = (next * 100).rounded() / 100
+        if available { app.player.setPitch(pitch) }
+    }
+
+    private func changeRate(_ delta: Float) {
+        let next = min(max(rate + delta, 0.5), 2.0)
+        rate = (next * 100).rounded() / 100
+        if available { app.player.setRate(rate) }
     }
 
     private func sliderBlock(
@@ -111,14 +127,22 @@ struct TempoPitchView: View {
         range: ClosedRange<Double>,
         step: Double,
         leading: String,
-        trailing: String
+        trailing: String,
+        minus: @escaping () -> Void,
+        plus: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 14, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white)
-            Slider(value: value, in: range, step: step)
-                .tint(Theme.pink)
+
+            HStack(spacing: 8) {
+                stepButton("minus", action: minus)
+                Slider(value: value, in: range, step: step)
+                    .tint(Theme.pink)
+                stepButton("plus", action: plus)
+            }
+
             HStack {
                 Text(leading)
                 Spacer()
@@ -126,10 +150,23 @@ struct TempoPitchView: View {
             }
             .font(.system(size: 10))
             .foregroundStyle(Theme.dim)
+            .padding(.horizontal, 50)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
         .glass(16)
+    }
+
+    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .glassCircle(interactive: true)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func actionButton(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {

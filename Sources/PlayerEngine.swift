@@ -5,22 +5,27 @@ import UIKit
 
 @MainActor
 final class PlayerEngine: ObservableObject {
-    /// 31 physical bands, 1/3 octave, 20 Hz - 20 kHz.
+    /// 31 physical bands, 1/3 octave, 20 Hz - 20 kHz. Each band is directly
+    /// editable on the EQ screen.
     static let bandFrequencies: [Float] = [
         20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160,
         200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600,
         2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000
     ]
 
-    /// 20 control points shown on the vertical EQ curve.
-    static let controlFrequencies: [Float] = [
-        31, 43, 63, 87, 125, 175, 250, 350, 500, 700,
-        1000, 1400, 2000, 2800, 4000, 5600, 8000, 11200, 16000, 20000
-    ]
+    static let controlFrequencies: [Float] = bandFrequencies
 
     static let controlLabels: [String] = [
-        "31", "43", "63", "87", "125", "175", "250", "350", "500", "700",
-        "1k", "1.4k", "2k", "2.8k", "4k", "5.6k", "8k", "11.2k", "16k", "20k"
+        "20", "25", "31", "40", "50", "63", "80", "100", "125", "160",
+        "200", "250", "315", "400", "500", "630", "800", "1k", "1.25k", "1.6k",
+        "2k", "2.5k", "3.15k", "4k", "5k", "6.3k", "8k", "10k", "12.5k", "16k", "20k"
+    ]
+
+    /// Frequencies of the EQ screen used before the 31-band update; persisted
+    /// 20-point curves are resampled onto the 31 bands once.
+    private static let legacyFrequencies: [Float] = [
+        31, 43, 63, 87, 125, 175, 250, 350, 500, 700,
+        1000, 1400, 2000, 2800, 4000, 5600, 8000, 11200, 16000, 20000
     ]
 
     @Published private(set) var current: Track?
@@ -38,7 +43,6 @@ final class PlayerEngine: ObservableObject {
 
     @Published var rate: Float = 1
     @Published var pitchSemitones: Float = 0
-    @Published var volume: Float = 1
 
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
@@ -56,6 +60,7 @@ final class PlayerEngine: ObservableObject {
     private var ticker: Timer?
     private var isGraphReady = false
     private var endHandled = false
+    private var loadToken = 0
     private var artworkCache: [UUID: MPMediaItemArtwork] = [:]
 
     private enum DefaultsKey {
@@ -65,7 +70,6 @@ final class PlayerEngine: ObservableObject {
         static let balance = "player.balance"
         static let rate = "player.rate"
         static let pitch = "player.pitch"
-        static let volume = "player.volume"
     }
 
     init() {
@@ -85,9 +89,12 @@ final class PlayerEngine: ObservableObject {
 
     private func loadPersistedState() {
         let defaults = UserDefaults.standard
-        if let stored = defaults.array(forKey: DefaultsKey.eqGains) as? [Double],
-           stored.count == Self.controlFrequencies.count {
-            eqGains = stored.map { Float($0) }
+        if let stored = defaults.array(forKey: DefaultsKey.eqGains) as? [Double] {
+            if stored.count == Self.controlFrequencies.count {
+                eqGains = stored.map { Float($0) }
+            } else if stored.count == Self.legacyFrequencies.count {
+                eqGains = Self.resample(stored.map { Float($0) }, from: Self.legacyFrequencies)
+            }
         }
         if defaults.object(forKey: DefaultsKey.eqEnabled) != nil {
             eqEnabled = defaults.bool(forKey: DefaultsKey.eqEnabled)
@@ -99,13 +106,10 @@ final class PlayerEngine: ObservableObject {
             balance = min(max(Float(defaults.double(forKey: DefaultsKey.balance)), -1), 1)
         }
         if defaults.object(forKey: DefaultsKey.rate) != nil {
-            rate = min(max(Float(defaults.double(forKey: DefaultsKey.rate)), 0.25), 4)
+            rate = min(max(Float(defaults.double(forKey: DefaultsKey.rate)), 0.5), 2.0)
         }
         if defaults.object(forKey: DefaultsKey.pitch) != nil {
-            pitchSemitones = min(max(Float(defaults.double(forKey: DefaultsKey.pitch)), -24), 24)
-        }
-        if defaults.object(forKey: DefaultsKey.volume) != nil {
-            volume = min(max(Float(defaults.double(forKey: DefaultsKey.volume)), 0), 1)
+            pitchSemitones = min(max(Float(defaults.double(forKey: DefaultsKey.pitch)), -15), 15)
         }
     }
 
@@ -117,7 +121,27 @@ final class PlayerEngine: ObservableObject {
         defaults.set(Double(balance), forKey: DefaultsKey.balance)
         defaults.set(Double(rate), forKey: DefaultsKey.rate)
         defaults.set(Double(pitchSemitones), forKey: DefaultsKey.pitch)
-        defaults.set(Double(volume), forKey: DefaultsKey.volume)
+    }
+
+    private static func resample(
+        _ gains: [Float],
+        from source: [Float],
+        to target: [Float] = PlayerEngine.bandFrequencies
+    ) -> [Float] {
+        guard !gains.isEmpty, !source.isEmpty, !target.isEmpty else { return [] }
+        return target.map { frequency in
+            if frequency <= source[0] { return gains[0] }
+            if frequency >= (source.last ?? frequency) { return gains[gains.count - 1] }
+            for index in 0..<(source.count - 1) where frequency >= source[index] && frequency <= source[index + 1] {
+                let low = source[index]
+                let high = source[index + 1]
+                let t = log(frequency / low) / log(high / low)
+                let a = gains[min(index, gains.count - 1)]
+                let b = gains[min(index + 1, gains.count - 1)]
+                return a + (b - a) * t
+            }
+            return 0
+        }
     }
 
     // MARK: - Playback API
@@ -129,6 +153,11 @@ final class PlayerEngine: ObservableObject {
         } else if queue.isEmpty {
             queue = [track]
             queueIndex = 0
+        } else if let index = queue.firstIndex(where: { $0.id == track.id }) {
+            queueIndex = index
+        } else {
+            queue.append(track)
+            queueIndex = queue.count - 1
         }
         load(track)
     }
@@ -224,14 +253,14 @@ final class PlayerEngine: ObservableObject {
     // MARK: - Tempo / pitch
 
     func setRate(_ value: Float) {
-        rate = min(max(value, 0.25), 4.0)
+        rate = min(max(value, 0.5), 2.0)
         dsp?.setParameters(rate: rate, pitch: pitchSemitones)
         persistState()
     }
 
     func setPitch(_ semitones: Float) {
         // Round to 0.01 st so slider float noise never reaches the DSP.
-        pitchSemitones = (min(max(semitones, -24), 24) * 100).rounded() / 100
+        pitchSemitones = (min(max(semitones, -15), 15) * 100).rounded() / 100
         dsp?.setParameters(rate: rate, pitch: pitchSemitones)
         persistState()
     }
@@ -250,15 +279,22 @@ final class PlayerEngine: ObservableObject {
         persistState()
     }
 
+    func setGains(_ gains: [Float]) {
+        guard gains.count == eqGains.count else { return }
+        eqGains = gains.map { min(max($0, -15), 15) }
+        applyEQ()
+        persistState()
+    }
+
     func setEQEnabled(_ enabled: Bool) {
         eqEnabled = enabled
-        eq.bypass = !enabled
+        applyEQ()
         persistState()
     }
 
     func setPreamp(_ value: Float) {
         preamp = min(max(value, -15), 15)
-        eq.globalGain = preamp
+        applyEQ()
         persistState()
     }
 
@@ -268,34 +304,45 @@ final class PlayerEngine: ObservableObject {
         persistState()
     }
 
-    func setVolume(_ value: Float) {
-        volume = min(max(value, 0), 1)
-        engine.mainMixerNode.outputVolume = volume
-        persistState()
-    }
-
     func updateMetadata(_ track: Track) {
         if let index = queue.firstIndex(where: { $0.id == track.id }) {
             queue[index] = track
         }
         guard current?.id == track.id else { return }
         current = track
+        if track.duration > 0 { duration = track.duration }
         updateNowPlaying()
+    }
+
+    /// Drops the current queue entry and reloads the track from its (possibly
+    /// repaired) file. Used after "Восстановить песню" re-encodes the audio.
+    func reload(_ track: Track) {
+        if let index = queue.firstIndex(where: { $0.id == track.id }) {
+            queue[index] = track
+        }
+        guard current?.id == track.id, track.url != nil else { return }
+        let wasPlaying = isPlaying
+        load(track, resumeAfterLoad: wasPlaying)
     }
 
     func resetEQ() {
         eqGains = Array(repeating: 0, count: Self.controlFrequencies.count)
         preamp = 0
-        eq.globalGain = 0
         applyEQ()
         persistState()
     }
 
     func applyPreset(gains: [Float], preamp: Float) {
-        guard gains.count == Self.controlFrequencies.count else { return }
-        eqGains = gains
-        self.preamp = preamp
-        eq.globalGain = preamp
+        let converted: [Float]
+        if gains.count == eqGains.count {
+            converted = gains
+        } else if gains.count == Self.legacyFrequencies.count {
+            converted = Self.resample(gains, from: Self.legacyFrequencies)
+        } else {
+            return
+        }
+        eqGains = converted
+        self.preamp = min(max(preamp, -15), 15)
         applyEQ()
         persistState()
     }
@@ -313,11 +360,16 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func applyEQ() {
-        for (index, frequency) in Self.bandFrequencies.enumerated() {
-            eq.bands[index].gain = interpolatedGain(at: frequency)
+        let flat = abs(preamp) < 0.05 && eqGains.allSatisfy { abs($0) < 0.05 }
+        if !flat {
+            for (index, frequency) in Self.bandFrequencies.enumerated() {
+                eq.bands[index].gain = interpolatedGain(at: frequency)
+            }
         }
         eq.globalGain = preamp
-        eq.bypass = !eqEnabled
+        // Bypass the 31-band unit entirely when the curve is flat: it saves a
+        // lot of CPU (and heat) for the common neutral case.
+        eq.bypass = !eqEnabled || flat
     }
 
     private func interpolatedGain(at frequency: Float) -> Float {
@@ -371,7 +423,9 @@ final class PlayerEngine: ObservableObject {
         engine.connect(source, to: eq, format: format)
         engine.connect(eq, to: balanceMixer, format: format)
         engine.connect(balanceMixer, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = volume
+        // Output level is the real device volume (SystemVolumeController); the
+        // engine mixer stays at unity.
+        engine.mainMixerNode.outputVolume = 1
         balanceMixer.pan = balance
         engine.prepare()
         do {
@@ -384,38 +438,69 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - Loading
 
-    private func load(_ track: Track) {
+    /// Decodes / opens the file and builds the DSP on a background thread, so
+    /// tapping a song never blocks the main thread or the audio callback.
+    private func load(_ track: Track, resumeAfterLoad: Bool = true) {
         guard let url = track.url else { return }
+        loadToken += 1
+        let token = loadToken
         stopTicker()
         isPlaying = false
         endHandled = false
+        dsp = nil
         if isGraphReady { engine.pause() }
 
-        do {
-            let audioFile = try AVAudioFile(forReading: url)
-            let fmt = audioFile.processingFormat
-            guard let newDSP = PitchTempoDSP(file: audioFile, rate: rate, pitch: pitchSemitones) else {
-                print("unsupported audio format for \(track.title)")
-                return
+        let wantedRate = rate
+        let wantedPitch = pitchSemitones
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let prepared = PitchTempoDSP.prepare(url: url, rate: wantedRate, pitch: wantedPitch)
+            await MainActor.run { [weak self] in
+                self?.finishLoad(
+                    prepared,
+                    track: track,
+                    token: token,
+                    resumeAfterLoad: resumeAfterLoad
+                )
             }
-            dsp = newDSP
-            sampleRate = fmt.sampleRate
-            totalFrames = audioFile.length
-            current = track
-            duration = Double(totalFrames) / sampleRate
-            position = 0
-            onPosition?(0)
-
-            configureGraph(format: fmt, dsp: newDSP)
-            startPlayback()
-            updateNowPlaying()
-        } catch {
-            print("load error for \(track.title): \(error)")
         }
     }
 
+    private func finishLoad(
+        _ prepared: PitchTempoDSP.Prepared?,
+        track: Track,
+        token: Int,
+        resumeAfterLoad: Bool
+    ) {
+        guard token == loadToken else { return }
+        guard let prepared else {
+            print("unsupported audio format for \(track.title)")
+            isPlaying = false
+            return
+        }
+        let newDSP = prepared.dsp
+        newDSP.setParameters(rate: rate, pitch: pitchSemitones)
+        dsp = newDSP
+        sampleRate = prepared.sampleRate
+        totalFrames = AVAudioFramePosition(newDSP.totalFrames)
+        current = track
+        duration = prepared.duration
+        position = 0
+        onPosition?(0)
+
+        configureGraph(format: prepared.format, dsp: newDSP)
+        if resumeAfterLoad {
+            startPlayback()
+        } else {
+            isPlaying = false
+            stopTicker()
+            if engine.isRunning { engine.pause() }
+        }
+        updateNowPlaying()
+    }
+
     private func startPlayback() {
-        guard dsp != nil else { return }
+        guard let dsp else { return }
+        _ = dsp
         if !engine.isRunning {
             do {
                 try engine.start()
@@ -463,9 +548,12 @@ final class PlayerEngine: ObservableObject {
 
     private func startTicker() {
         stopTicker()
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        timer.tolerance = 0.06
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
     private func stopTicker() {
@@ -526,7 +614,7 @@ final class PlayerEngine: ObservableObject {
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist.isEmpty ? "Aimpish" : track.artist,
+            MPMediaItemPropertyArtist: track.artist.isEmpty ? "Obelisk" : track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,

@@ -43,11 +43,17 @@ final class AppState: ObservableObject {
     @Published var activeLyrics: LyricsDoc?
     @Published var lyricsOffset: Double = 0
 
+    /// Pause when the device volume drops to zero and resume when it is raised.
+    @Published var pauseOnZeroVolume: Bool = {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "pauseOnZeroVolume") == nil { return true }
+        return defaults.bool(forKey: "pauseOnZeroVolume")
+    }() {
+        didSet { UserDefaults.standard.set(pauseOnZeroVolume, forKey: "pauseOnZeroVolume") }
+    }
+
     @Published var promax: Bool = UserDefaults.standard.object(forKey: "promax") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(promax, forKey: "promax")
-            if !promax, page == 2 { setPage(1) }
-        }
+        didSet { UserDefaults.standard.set(promax, forKey: "promax") }
     }
 
     @Published var columns: Int = {
@@ -59,30 +65,32 @@ final class AppState: ObservableObject {
 
     private var bag = Set<AnyCancellable>()
     private var albumsCache: [Album] = []
+    private var pausedByZero = false
 
     init() {
         player = PlayerEngine()
         apple = AppleMusicService()
 
-        // Forward only the player state the UI actually renders.
-        // EQ/preamp/balance/volume/rate/pitch are observed directly by their
-        // screens (and the tiny pitch label), so dragging those sliders never
-        // re-renders the three main pages.
-        Publishers.MergeMany(
-            player.$current.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$isPlaying.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$duration.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$shuffle.map { _ in Void() }.eraseToAnyPublisher(),
-            player.$repeatMode.map { _ in Void() }.eraseToAnyPublisher(),
-            apple.objectWillChange.eraseToAnyPublisher(),
-            // LyricsStore publishes on every auto-search step ("Поиск…",
-            // status text, cache writes). Forwarding that re-rendered all three
-            // pages mid-search; the active lyrics themselves are published
-            // through `activeLyrics` instead.
-            presets.objectWillChange.eraseToAnyPublisher()
-        )
-        .sink { [weak self] _ in self?.objectWillChange.send() }
-        .store(in: &bag)
+        // Forward only the state the visible UI really renders, and only when
+        // it actually changed. Forwarding `apple.objectWillChange` made every
+        // Apple Music poll tick invalidate the complete page tree.
+        let forwarded: [AnyPublisher<Void, Never>] = [
+            player.$current.map { $0?.id }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            player.$isPlaying.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            player.$duration.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            player.$shuffle.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            player.$repeatMode.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$nowPlaying.map { $0?.id }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$isPlaying.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$duration.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$authorized.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$loading.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            apple.$tracks.map { $0.map(\.id) }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            presets.$presets.map { $0.map(\.id) }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(forwarded)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &bag)
 
         library.objectWillChange
             .receive(on: RunLoop.main)
@@ -94,6 +102,8 @@ final class AppState: ObservableObject {
             .store(in: &bag)
 
         apple.$tracks
+            .map { $0.map(\.id) }
+            .removeDuplicates()
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -119,16 +129,38 @@ final class AppState: ObservableObject {
             }
             .store(in: &bag)
 
+        // Lyrics auto-search calls `objectWillChange` on LyricsStore a lot;
+        // never forward that. The resolved document is stored in activeLyrics.
+
         player.onPosition = { [weak self] time in
             guard let self, self.source == .local else { return }
-            if self.clock.position != time { self.clock.position = time }
+            if abs(self.clock.position - time) > 0.001 { self.clock.position = time }
         }
         apple.onPosition = { [weak self] time in
             guard let self, self.source == .appleMusic else { return }
-            if self.clock.position != time { self.clock.position = time }
+            if abs(self.clock.position - time) > 0.001 { self.clock.position = time }
+        }
+
+        SystemVolumeController.shared.onChange = { [weak self] volume in
+            self?.handleSystemVolume(volume)
         }
 
         rebuildAlbums()
+    }
+
+    // MARK: - System volume
+
+    private func handleSystemVolume(_ volume: Float) {
+        if volume <= 0.001 {
+            guard pauseOnZeroVolume, isPlaying else { return }
+            pausedByZero = true
+            rawTogglePlayPause()
+        } else if pausedByZero {
+            pausedByZero = false
+            if pauseOnZeroVolume, !isPlaying {
+                rawTogglePlayPause()
+            }
+        }
     }
 
     // MARK: - Unified player
@@ -154,6 +186,7 @@ final class AppState: ObservableObject {
     }
 
     func play(_ track: Track, queue: [Track]) {
+        pausedByZero = false
         if track.source == .appleMusic {
             if player.isPlaying { player.pause() }
             source = .appleMusic
@@ -170,7 +203,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func togglePlayPause() {
+    private func rawTogglePlayPause() {
         if source == .local {
             player.togglePlayPause()
         } else {
@@ -178,7 +211,13 @@ final class AppState: ObservableObject {
         }
     }
 
+    func togglePlayPause() {
+        pausedByZero = false
+        rawTogglePlayPause()
+    }
+
     func next() {
+        pausedByZero = false
         if source == .local {
             player.next()
         } else {
@@ -187,6 +226,7 @@ final class AppState: ObservableObject {
     }
 
     func previous() {
+        pausedByZero = false
         if source == .local {
             player.previous()
         } else {
@@ -247,9 +287,15 @@ final class AppState: ObservableObject {
     /// Central page switch so programmatic jumps (drawer, back arrows, mini
     /// player) slide through the pager instead of snapping.
     func setPage(_ value: Int) {
-        guard page != value else { return }
-        withAnimation(.easeInOut(duration: 0.26)) {
-            page = value
+        let target: Int
+        if value == 2 {
+            target = isApplePlaylist ? 2 : 1
+        } else {
+            target = max(0, min(1, value))
+        }
+        guard page != target else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            page = target
         }
     }
 
@@ -294,6 +340,16 @@ final class AppState: ObservableObject {
     private func handleCurrentChange(_ track: Track) {
         lyricsOffset = 0
         activeLyrics = lyrics.doc(for: track)
+        // Warm the thumbnail, the high-res blurred backdrop and the average
+        // colour off the main thread before SwiftUI asks for them, so tapping
+        // a new song never does image decoding / Gaussian blur on the UI thread.
+        if let data = track.artworkData {
+            Task.detached(priority: .utility) {
+                _ = ArtworkCache.shared.image(for: data)
+                _ = ArtworkCache.shared.backdrop(for: data)
+                _ = ArtworkCache.shared.averageColor(for: data)
+            }
+        }
         let identity = track.identity
         Task { [weak self] in
             guard let self else { return }

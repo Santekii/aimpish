@@ -19,6 +19,10 @@ struct MusicPageView: View {
     @State private var showImporter = false
     @State private var showMenu = false
     @State private var sort: TrackSort = .index
+    @State private var restoreTrackID: UUID?
+    @State private var restoreBanner: String?
+    @State private var restoreFailed = false
+    @State private var bannerToken = 0
     @FocusState private var searchFocused: Bool
 
     private var isApple: Bool { app.isApplePlaylist }
@@ -69,6 +73,19 @@ struct MusicPageView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.top, 52)
                     .padding(.trailing, 12)
+            }
+
+            if let restoreTrackID,
+               let track = app.playlistTracks.first(where: { $0.id == restoreTrackID }) {
+                restoreNotice("Восстанавливаю «\(track.title)»…", busy: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 54)
+                    .allowsHitTesting(false)
+            } else if let restoreBanner {
+                restoreNotice(restoreBanner, busy: false, failed: restoreFailed)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 54)
+                    .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .bottom) { bottomPanel }
@@ -147,7 +164,10 @@ struct MusicPageView: View {
                     }
                 }
             } else if isApple {
-                Color.clear.frame(width: 38, height: 38)
+                GlassIconButton(symbol: "square.grid.2x2", size: 38, iconSize: 17) {
+                    showMenu = false
+                    app.setPage(2)
+                }
             } else {
                 GlassIconButton(symbol: "ellipsis", size: 38, iconSize: 18) {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -205,6 +225,12 @@ struct MusicPageView: View {
             menuButton(symbol: "arrow.clockwise", title: "Пересканировать") {
                 showMenu = false
                 app.library.rescan()
+            }
+            if let current = app.current, current.source == .local {
+                menuButton(symbol: "waveform.badge.plus", title: "Восстановить песню") {
+                    showMenu = false
+                    restore(current)
+                }
             }
         }
         .padding(6)
@@ -349,6 +375,15 @@ struct MusicPageView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if track.source == .local {
+                Button {
+                    restore(track)
+                } label: {
+                    Label("Восстановить песню", systemImage: "waveform.badge.plus")
+                }
+            }
+        }
     }
 
     private func rowTitle(_ track: Track) -> String {
@@ -435,6 +470,17 @@ struct MusicPageView: View {
                 HStack(spacing: 24) {
                     Spacer()
                     if !isApple {
+                        if let current = app.current, current.source == .local {
+                            Button {
+                                restore(current)
+                            } label: {
+                                Image(systemName: "waveform.badge.plus")
+                                    .font(.system(size: 19, weight: .regular))
+                                    .frame(width: 34, height: 40)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Восстановить песню")
+                        }
                         Button {
                             selectionMode = true
                             searchOpen = false
@@ -502,7 +548,7 @@ struct MusicPageView: View {
         .background {
             CoverPanelBackground(
                 data: app.current?.artworkData,
-                seed: app.current?.title ?? "Aimpish",
+                seed: app.current?.title ?? "Obelisk",
                 radius: 24
             )
             .ignoresSafeArea(edges: .bottom)
@@ -512,5 +558,70 @@ struct MusicPageView: View {
     private var miniTitle: String {
         guard let track = app.current else { return "Ничего не играет" }
         return track.artist.isEmpty ? track.title : "\(track.artist) — \(track.title)"
+    }
+
+    // MARK: - Restore broken songs
+
+    private func restoreNotice(_ text: String, busy: Bool, failed: Bool = false) -> some View {
+        HStack(spacing: 9) {
+            if busy {
+                ProgressView()
+                    .tint(Theme.pink)
+                    .scaleEffect(0.8)
+            } else {
+                Image(systemName: failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(Theme.pink)
+            }
+            Text(text)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glass(16)
+        .padding(.horizontal, 24)
+    }
+
+    /// Re-encodes a broken local file into a clean, seekable M4A. Works for
+    /// songs that play from the start but cannot be scrubbed because of a
+    /// damaged container / missing MP3 index (Xing header).
+    private func restore(_ track: Track) {
+        guard restoreTrackID == nil, track.source == .local else { return }
+        restoreTrackID = track.id
+        restoreFailed = false
+        withAnimation(.easeOut(duration: 0.16)) { restoreBanner = nil }
+        let name = track.title
+        Task { @MainActor in
+            let updated = await app.library.restore(track)
+            restoreTrackID = nil
+            if let updated {
+                if app.source == .local, app.player.current?.id == updated.id {
+                    // Point the live engine at the repaired file and keep
+                    // playing if it was playing before the restore.
+                    app.player.reload(updated)
+                } else {
+                    // Keep the queue entry in sync even while another source
+                    // is active, so the old (deleted) URL is never loaded.
+                    app.player.updateMetadata(updated)
+                }
+                showRestoreBanner("«\(name)» восстановлена — теперь её можно листать", failed: false)
+            } else {
+                showRestoreBanner("Не удалось восстановить «\(name)»", failed: true)
+            }
+        }
+    }
+
+    private func showRestoreBanner(_ text: String, failed: Bool) {
+        bannerToken += 1
+        let token = bannerToken
+        restoreFailed = failed
+        withAnimation(.easeOut(duration: 0.18)) { restoreBanner = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard bannerToken == token else { return }
+            withAnimation(.easeOut(duration: 0.25)) { restoreBanner = nil }
+        }
     }
 }

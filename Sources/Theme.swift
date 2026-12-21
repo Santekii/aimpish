@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import CoreImage
 
 enum Theme {
     static let bg = Color(hex: 0x0B0B0B)
@@ -219,11 +220,12 @@ final class ArtworkCache {
     private let images = NSCache<NSString, UIImage>()
     private let backdrops = NSCache<NSString, UIImage>()
     private let colors = NSCache<NSString, UIColor>()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {
         images.countLimit = 140
         images.totalCostLimit = 72 * 1024 * 1024
-        backdrops.countLimit = 6
+        backdrops.countLimit = 8
         colors.countLimit = 160
     }
 
@@ -263,13 +265,14 @@ final class ArtworkCache {
         return image
     }
 
-    /// 64x64 aspect-filled thumbnail; stretching it gives a soft backdrop
-    /// without running a full-screen Gaussian blur every frame.
+    /// High-resolution, genuinely Gaussian-blurred artwork square. It is
+    /// rendered once per cover and cached, so the UI gets a smooth backdrop
+    /// instead of a 64px mosaic without running a live full-screen blur.
     func backdrop(for data: Data) -> UIImage? {
         let cacheKey = key(for: data)
         if let cached = backdrops.object(forKey: cacheKey) { return cached }
         guard let source = image(for: data), let cg = source.cgImage else { return nil }
-        let side = 64
+        let side = 448
         guard let context = CGContext(
             data: nil,
             width: side,
@@ -279,7 +282,7 @@ final class ArtworkCache {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        context.interpolationQuality = .medium
+        context.interpolationQuality = .high
         let sw = CGFloat(cg.width)
         let sh = CGFloat(cg.height)
         guard sw > 0, sh > 0 else { return nil }
@@ -290,8 +293,18 @@ final class ArtworkCache {
             cg,
             in: CGRect(x: (CGFloat(side) - dw) / 2, y: (CGFloat(side) - dh) / 2, width: dw, height: dh)
         )
-        guard let out = context.makeImage() else { return nil }
-        let result = UIImage(cgImage: out)
+        guard let filled = context.makeImage() else { return nil }
+
+        var output = filled
+        let input = CIImage(cgImage: filled).clampedToExtent()
+        let blurred = input.applyingGaussianBlur(sigma: 36)
+        if let blurredCG = ciContext.createCGImage(
+            blurred,
+            from: CGRect(x: 0, y: 0, width: side, height: side)
+        ) {
+            output = blurredCG
+        }
+        let result = UIImage(cgImage: output)
         backdrops.setObject(result, forKey: cacheKey)
         return result
     }

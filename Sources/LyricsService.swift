@@ -119,7 +119,7 @@ final class LyricsStore: ObservableObject {
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 20
         config.httpAdditionalHeaders = [
-            "User-Agent": "Aimpish/1.0 (iOS local player)"
+            "User-Agent": "Obelisk/1.0 (iOS local player)"
         ]
         session = URLSession(configuration: config)
         if let data = try? Data(contentsOf: cacheURL),

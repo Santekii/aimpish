@@ -13,6 +13,17 @@ struct SettingsView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
+                        Text("Воспроизведение")
+                            .font(.system(size: 10))
+                            .tracking(0.6)
+                            .textCase(.uppercase)
+                            .foregroundStyle(Color(hex: 0x7F7F7F))
+                            .padding(.horizontal, 18)
+                            .padding(.top, 20)
+                            .padding(.bottom, 8)
+
+                        pauseOnZeroCard
+
                         Text("Экспериментальное")
                             .font(.system(size: 10))
                             .tracking(0.6)
@@ -29,7 +40,7 @@ struct SettingsView: View {
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
 
-                        Text("Параметр «Плиток в ряду» появляется только при включённом AppleProMaxMode.")
+                        Text("Параметр «Плиток в ряду» появляется только при включённом AppleProMaxMode. Альбомы доступны только в режиме Apple Music.")
                             .font(.system(size: 10.5))
                             .foregroundStyle(Color(hex: 0x6F6F6F))
                             .lineSpacing(4)
@@ -62,6 +73,28 @@ struct SettingsView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
         }
+    }
+
+    private var pauseOnZeroCard: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Старт-стоп при звуке")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.white)
+                Text("Когда громкость устройства падает до нуля, трек встаёт на паузу; когда звук возвращается — продолжает играть.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(hex: 0x8F8F8F))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Toggle("", isOn: $app.pauseOnZeroVolume)
+                .labelsHidden()
+                .tint(Theme.pink)
+        }
+        .padding(14)
+        .glass(16)
+        .padding(.horizontal, 16)
     }
 
     private var promaxCard: some View {

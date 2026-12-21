@@ -3,46 +3,44 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var app = AppState()
 
-    /// Programmatic page switches (drawer, back arrows, mini player) slide
-    /// through the same native pager the user swipes.
-    private var pageSelection: Binding<Int> {
-        Binding(
-            get: { app.page },
-            set: { value in
-                guard value != app.page else { return }
-                withAnimation(.easeInOut(duration: 0.26)) {
-                    app.page = value
-                }
-            }
-        )
-    }
-
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                // Native paging: UIKit-backed, interactive and far cheaper
-                // than animating an HStack offset with three glass pages.
-                TabView(selection: pageSelection) {
+            // One page at a time. The old native TabView pager installed a
+            // UIScrollView that delayed button taps by half a second and
+            // turned stray horizontal drags into accidental page swipes;
+            // navigation now happens only through explicit buttons.
+            Group {
+                if app.page == 0 {
                     PlayerView()
-                        .tag(0)
+                        .transition(pageTransition(edge: .leading))
+                } else if app.page == 2, app.isApplePlaylist {
+                    AlbumsPageView()
+                        .transition(pageTransition(edge: .trailing))
+                } else {
                     MusicPageView()
-                        .tag(1)
-                    if app.promax {
-                        AlbumsPageView()
-                            .tag(2)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(width: geo.size.width, height: geo.size.height)
-
-                if app.drawerOpen {
-                    DrawerView()
-                        .zIndex(10)
+                        .transition(pageTransition(edge: .trailing))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+
+            if app.drawerOpen {
+                DrawerView()
+                    .zIndex(10)
+            }
+
+            // Hosts MPVolumeView so the volume swipe really drives the
+            // device volume. Invisible, off-screen and non-interactive.
+            SystemVolumeView()
+                .frame(width: 40, height: 40)
+                .opacity(0.01)
+                .offset(x: -400, y: -400)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .environmentObject(app)
         .preferredColorScheme(.dark)
@@ -69,5 +67,12 @@ struct ContentView: View {
                 .environmentObject(app)
                 .preferredColorScheme(.dark)
         }
+    }
+
+    private func pageTransition(edge: Edge) -> AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: edge).combined(with: .opacity),
+            removal: .move(edge: edge).combined(with: .opacity)
+        )
     }
 }

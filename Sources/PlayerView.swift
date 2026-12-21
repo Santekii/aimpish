@@ -22,7 +22,7 @@ struct PlayerView: View {
     @GestureState private var coverDrag: CGSize = .zero
 
     private var track: Track? { app.current }
-    private var seed: String { track?.title ?? "Aimpish" }
+    private var seed: String { track?.title ?? "Obelisk" }
 
     var body: some View {
         ZStack {
@@ -114,21 +114,28 @@ struct PlayerView: View {
     // MARK: - Cover
 
     private var cover: some View {
-        CoverArt(data: track?.artworkData, seed: seed, radius: 26)
-            .overlay {
-                if track == nil {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 56, weight: .thin))
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-            }
+        // `Color.clear` + aspectRatio fixes the slot to a perfect square;
+        // the artwork is drawn in an overlay so a wide/tall cover can never
+        // stretch or shrink the player layout.
+        Color.clear
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: .infinity)
-            .overlay(CoverSheen(radius: 26))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(.white.opacity(0.28), lineWidth: 1)
-            )
+            .overlay {
+                CoverArt(data: track?.artworkData, seed: seed, radius: 26)
+                    .overlay {
+                        if track == nil {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 56, weight: .thin))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                    }
+                    .overlay(CoverSheen(radius: 26))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                    )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
             .offset(
                 x: max(-26, min(26, coverDrag.width * 0.16)),
@@ -151,9 +158,11 @@ struct PlayerView: View {
                         if abs(dx) > abs(dy) {
                             if dx < -40 { app.next() }
                             else if dx > 40 { app.previous() }
-                        } else if track != nil {
-                            let next = app.player.volume - Float(dy / 260)
-                            app.player.setVolume(next)
+                        } else {
+                            // Vertical swipe on the cover = real device volume.
+                            let current = SystemVolumeController.shared.value
+                            let next = min(max(current - Float(dy / 260), 0), 1)
+                            SystemVolumeController.shared.set(next)
                             showVolume(next)
                         }
                     }

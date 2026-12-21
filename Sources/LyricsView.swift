@@ -15,6 +15,11 @@ struct LyricsView: View {
     @State private var errorText: String?
     @State private var lastScrolledIndex = -2
     @State private var currentLine = -1
+    @AppStorage("lyricsScript") private var scriptRaw = LyricsScript.original.rawValue
+
+    private var script: LyricsScript {
+        LyricsScript(rawValue: scriptRaw) ?? .original
+    }
 
     private var track: Track? { app.lyricsTrack ?? app.current }
     private var doc: LyricsDoc? {
@@ -105,12 +110,50 @@ struct LyricsView: View {
             } else {
                 Spacer(minLength: 0)
             }
+
+            if let doc, !doc.lines.isEmpty {
+                scriptMenu
+            } else {
+                Color.clear.frame(width: 38, height: 38)
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 62)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
         }
+    }
+
+    /// Top-right language / script switch for the displayed lyrics.
+    private var scriptMenu: some View {
+        Menu {
+            ForEach(LyricsScript.allCases, id: \.self) { mode in
+                Button {
+                    scriptRaw = mode.rawValue
+                } label: {
+                    if mode == script {
+                        Label(mode.title, systemImage: "checkmark")
+                    } else {
+                        Text(mode.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "character.book.closed")
+                    .font(.system(size: 11, weight: .medium))
+                Text(script.shortTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 38, minHeight: 38)
+            .glass(19, interactive: true)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Язык текста")
     }
 
     // MARK: - Track row
@@ -204,7 +247,7 @@ struct LyricsView: View {
                                 app.seek(to: max(0, time - app.lyricsOffset))
                             }
                         } label: {
-                            Text(line.text.isEmpty ? "♪" : line.text)
+                            Text(display(line.text))
                                 .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(.white)
                                 .multilineTextAlignment(.center)
@@ -249,6 +292,12 @@ struct LyricsView: View {
                 }
             }
         }
+    }
+
+    private func display(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "♪" }
+        return Transliteration.render(raw, as: script)
     }
 
     private func lineOpacity(_ index: Int, current: Int) -> Double {

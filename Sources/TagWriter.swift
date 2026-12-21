@@ -1,7 +1,7 @@
 import Foundation
 
 /// Minimal ID3v2.4 writer for MP3 files. Other containers keep their tags
-/// untouched; Aimpish still shows the edited values from its own index.
+/// untouched; Obelisk still shows the edited values from its own index.
 enum TagWriter {
     static func write(_ track: Track, to url: URL) {
         guard url.pathExtension.lowercased() == "mp3" else { return }
@@ -68,7 +68,7 @@ enum TagWriter {
         output.append(data)
 
         let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(url.lastPathComponent + ".aimpish-tmp")
+            .appendingPathComponent(url.lastPathComponent + ".obelisk-tmp")
         do {
             try output.write(to: temp, options: .atomic)
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
