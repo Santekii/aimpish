@@ -211,7 +211,7 @@ final class AppleMusicService: ObservableObject {
         pollQueue.async { [weak self] in
             let time = player.currentPlaybackTime
             let playing = player.playbackState == .playing
-            DispatchQueue.main.async {
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.pollInFlight = false
                 self.applyPoll(time: time, playing: playing)
