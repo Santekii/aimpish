@@ -223,6 +223,7 @@ struct DrawerView: View {
 
 struct DrawerBackground: View {
     var body: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(
@@ -230,18 +231,25 @@ struct DrawerBackground: View {
                     in: RightRoundedRectangle(radius: 26)
                 )
         } else {
-            RightRoundedRectangle(radius: 26)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0x1A151A).opacity(0.92), Color(hex: 0x0E0C0E).opacity(0.95)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay(
-                    RightRoundedRectangle(radius: 26)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                )
+            fallback
         }
+        #else
+        fallback
+        #endif
+    }
+
+    private var fallback: some View {
+        RightRoundedRectangle(radius: 26)
+            .fill(
+                LinearGradient(
+                    colors: [Color(hex: 0x1A151A).opacity(0.92), Color(hex: 0x0E0C0E).opacity(0.95)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay(
+                RightRoundedRectangle(radius: 26)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
+            )
     }
 }

@@ -65,6 +65,7 @@ struct GlassBackground: View {
     }
 }
 
+#if compiler(>=6.2)
 @available(iOS 26.0, *)
 func nativeGlass(tint: Color? = nil, interactive: Bool = false, clear: Bool = false) -> Glass {
     var glass: Glass = clear ? .clear : .regular
@@ -72,6 +73,7 @@ func nativeGlass(tint: Color? = nil, interactive: Bool = false, clear: Bool = fa
     if interactive { glass = glass.interactive() }
     return glass
 }
+#endif
 
 /// Visible sheen/tint layer that sits on top of the system Liquid Glass sample,
 /// reproducing the textured glass of the mockup on dark backgrounds.
@@ -126,6 +128,7 @@ extension View {
     /// Native Liquid Glass on iOS 26+, hand-made material fallback on older systems.
     @ViewBuilder
     func glass(_ radius: CGFloat = 14, tint: Color? = nil, interactive: Bool = false) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             self
                 .background { GlassSheen(radius: radius, tint: tint) }
@@ -136,10 +139,14 @@ extension View {
         } else {
             self.background(GlassBackground(radius: radius, tint: tint))
         }
+        #else
+        self.background(GlassBackground(radius: radius, tint: tint))
+        #endif
     }
 
     @ViewBuilder
     func glassCircle(interactive: Bool = true) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             self
                 .background {
@@ -173,6 +180,9 @@ extension View {
         } else {
             self.background(GlassBackground(radius: 999))
         }
+        #else
+        self.background(GlassBackground(radius: 999))
+        #endif
     }
 }
 
@@ -182,6 +192,7 @@ struct GlassGroup<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) {
                 content()
@@ -189,6 +200,9 @@ struct GlassGroup<Content: View>: View {
         } else {
             content()
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -533,12 +547,16 @@ struct CoverPanelBackground: View {
 
             shape.fill(Color.black.opacity(dim))
 
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 Color.clear
                     .glassEffect(nativeGlass(clear: true), in: shape)
             } else {
                 shape.fill(.ultraThinMaterial)
             }
+            #else
+            shape.fill(.ultraThinMaterial)
+            #endif
 
             GlassSheen(radius: radius, strength: 0.85)
 
@@ -559,12 +577,16 @@ struct GlassPanelBackground: View {
         ZStack {
             shape.fill(Color(hex: 0x161418).opacity(0.82))
 
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 Color.clear
                     .glassEffect(nativeGlass(clear: true), in: shape)
             } else {
                 shape.fill(.ultraThinMaterial)
             }
+            #else
+            shape.fill(.ultraThinMaterial)
+            #endif
 
             GlassSheen(radius: radius, strength: 0.85)
 
