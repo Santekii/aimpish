@@ -137,7 +137,8 @@ final class AppleMusicService: ObservableObject {
             ordered = [item]
         }
         let collection = MPMediaItemCollection(items: ordered)
-        let descriptor = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: collection, startItem: item)
+        let descriptor = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: collection)
+        descriptor.startItem = item
         player.setQueue(with: descriptor)
         player.play()
 
