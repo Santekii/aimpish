@@ -257,20 +257,9 @@ final class LyricsStore: ObservableObject {
             candidates.append(contentsOf: await searchGenius(query: query, track: track))
             if candidates.contains(where: Self.isRomajiCandidate) { break }
         }
-        // Also ask LRCLIB by keyword.
-        var components = URLComponents(string: "https://lrclib.net/api/search")!
-        components.queryItems = [URLQueryItem(name: "q", value: "\(artist) \(title) romaji".trimmingCharacters(in: .whitespaces))]
-        if let url = components.url {
-            for item in await fetchLrclib(url) {
-                let raw = [item.syncedLyrics, item.plainLyrics].compactMap { $0 }.first { !$0.isEmpty }
-                guard let raw else { continue }
-                let doc = LyricsParser.parse(raw, source: "LRCLIB ROMAJI")
-                if Self.looksRomanised(doc) {
-                    romajiParsed[key] = doc
-                    return doc
-                }
-            }
-        }
+
+        // Romaji only comes from Genius ready-made pages; we never
+        // transliterate kana ourselves.
 
         let ordered = candidates.filter(Self.isRomajiCandidate) + candidates.filter { !Self.isRomajiCandidate($0) }
         for candidate in ordered.prefix(6) {

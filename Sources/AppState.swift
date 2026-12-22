@@ -149,6 +149,13 @@ final class AppState: ObservableObject {
         SystemVolumeController.shared.onChange = { [weak self] volume in
             self?.handleSystemVolume(volume)
         }
+        // Also re-check on the controller's light poll. This catches the case
+        // where playback starts while the device volume is already 0 (no
+        // change event fires then) and any hardware-button change that KVO
+        // missed while another app owned the audio session.
+        SystemVolumeController.shared.onTick = { [weak self] volume in
+            self?.handleSystemVolume(volume)
+        }
 
         rebuildAlbums()
     }
@@ -156,15 +163,35 @@ final class AppState: ObservableObject {
     // MARK: - System volume
 
     private func handleSystemVolume(_ volume: Float) {
-        if volume <= 0.001 {
-            guard pauseOnZeroVolume, isPlaying else { return }
-            pausedByZero = true
-            rawTogglePlayPause()
-        } else if pausedByZero {
+        guard pauseOnZeroVolume else {
             pausedByZero = false
-            if pauseOnZeroVolume, !isPlaying {
-                rawTogglePlayPause()
-            }
+            return
+        }
+        if volume <= 0.001 {
+            // Output volume is zero: stop playback, once.
+            guard isPlaying, !pausedByZero else { return }
+            pausedByZero = true
+            pausePlayback()
+        } else if pausedByZero {
+            // Volume came back above zero: resume exactly what was stopped.
+            pausedByZero = false
+            resumePlayback()
+        }
+    }
+
+    private func pausePlayback() {
+        if source == .local {
+            if player.isPlaying { player.pause() }
+        } else if apple.isPlaying {
+            apple.pause()
+        }
+    }
+
+    private func resumePlayback() {
+        if source == .local {
+            if !player.isPlaying { player.resume() }
+        } else if !apple.isPlaying {
+            apple.resume()
         }
     }
 
@@ -289,12 +316,21 @@ final class AppState: ObservableObject {
         return false
     }
 
+    /// Whether the third (Albums) page applies right now: only in the Apple
+    /// Music playlist, never for local playlists.
+    var albumsAvailable: Bool {
+        if case .apple = selection { return true }
+        return false
+    }
+
     /// Central page switch so programmatic jumps (drawer, back arrows, mini
     /// player) slide through the pager instead of snapping.
     func setPage(_ value: Int) {
         let target: Int
         if value == 2 {
-            target = isApplePlaylist ? 2 : 1
+            // Albums live only in Apple Music mode; local playlists never see
+            // a second swipe page.
+            target = albumsAvailable ? 2 : 1
         } else {
             target = max(0, min(1, value))
         }
@@ -302,6 +338,15 @@ final class AppState: ObservableObject {
         withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
             page = target
         }
+    }
+
+    func deletePlaylist(_ playlist: Playlist) {
+        library.deletePlaylist(playlist)
+        if let current = player.current,
+           let updated = library.allLocalTracks.first(where: { $0.id == current.id }) {
+            player.updateMetadata(updated)
+        }
+        rebuildAlbums()
     }
 
     /// Selecting a playlist changes the page behind the drawer but leaves the
@@ -358,7 +403,9 @@ final class AppState: ObservableObject {
         }
         romajiFor = nil
         romajiDoc = nil
-        if activeLyrics != nil, preferredScript == .romaji {
+        // Start looking for ready-made romaji on Genius right away when that
+        // script is selected, without waiting for the original lyrics.
+        if preferredScript == .romaji {
             loadRomajiIfNeeded()
         }
         let identity = track.identity
@@ -367,7 +414,7 @@ final class AppState: ObservableObject {
             let doc = await self.lyrics.resolve(for: track)
             guard self.current?.identity == identity else { return }
             self.activeLyrics = doc
-            if self.preferredScript == .romaji, doc != nil {
+            if self.preferredScript == .romaji {
                 self.loadRomajiIfNeeded()
             }
         }
@@ -390,7 +437,7 @@ final class AppState: ObservableObject {
         // romaji of the previous text and fetch it again in the background.
         romajiFor = nil
         romajiDoc = nil
-        if activeLyrics != nil, preferredScript == .romaji {
+        if preferredScript == .romaji {
             loadRomajiIfNeeded()
         }
     }
@@ -408,7 +455,13 @@ final class AppState: ObservableObject {
     /// Three lines (previous, current, next) for the player strip plus the
     /// current line index (needed to pick the matching fetched romaji line).
     func stripLines() -> (top: String, current: String, bottom: String, index: Int, hasCurrent: Bool) {
-        guard let doc = activeLyrics, !doc.lines.isEmpty else {
+        let doc: LyricsDoc?
+        if preferredScript == .romaji, let fetched = romajiDoc {
+            doc = fetched
+        } else {
+            doc = activeLyrics
+        }
+        guard let doc, !doc.lines.isEmpty else {
             return ("", "", "", 0, false)
         }
         let index = max(0, lyricLineIndex(for: doc))
@@ -418,22 +471,29 @@ final class AppState: ObservableObject {
         return (top, current, bottom, index, true)
     }
 
-    /// Text for a lyric line in the chosen script. For Romaji a genuinely
-    /// fetched romaji document (Genius/…) wins over our transliteration when
-    /// its line layout matches.
+    /// Text for a lyric line in the chosen script. Romaji is never
+    /// transliterated by us: only a document fetched from Genius is shown, and
+    /// without one the original line stays as-is. Latin still converts
+    /// Cyrillic letters.
     func displayText(_ raw: String, at index: Int, script: LyricsScript) -> String {
-        if script == .romaji,
-           index >= 0,
-           let romaji = romajiDoc,
-           romaji.lines.indices.contains(index) {
-            return romaji.lines[index].text
+        switch script {
+        case .original:
+            return raw
+        case .latin:
+            return Transliteration.render(raw, as: .latin)
+        case .romaji:
+            if index >= 0,
+               let romaji = romajiDoc,
+               romaji.lines.indices.contains(index) {
+                return romaji.lines[index].text
+            }
+            return raw
         }
-        return Transliteration.render(raw, as: script)
     }
 
     /// Starts fetching romaji lyrics for the current track once.
     func loadRomajiIfNeeded() {
-        guard let current, let doc = activeLyrics, !doc.lines.isEmpty else {
+        guard let current else {
             romajiDoc = nil
             return
         }
@@ -445,11 +505,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let fetched = await self.lyrics.resolveRomaji(for: current)
             guard self.current?.identity == identity, self.romajiFor == identity else { return }
-            if let fetched, fetched.lines.count == doc.lines.count {
-                self.romajiDoc = fetched
-            } else {
-                self.romajiDoc = nil
-            }
+            self.romajiDoc = fetched
         }
     }
 

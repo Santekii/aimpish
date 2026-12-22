@@ -1,8 +1,84 @@
 import Foundation
+import AVFoundation
 
-/// Minimal ID3v2.4 writer for MP3 files. Other containers keep their tags
-/// untouched; Obelisk still shows the edited values from its own index.
+/// In-place tag writer. MP3 is rewritten directly; M4A/M4B containers are
+/// re-exported to a temporary file and then atomically replace the original
+/// file. Either way the file keeps its path and no duplicate track/file is
+/// produced.
 enum TagWriter {
+    /// Metadata items shared by the MP4 exporter.
+    private static func metadata(for track: Track) -> [AVMetadataItem] {
+        var items: [AVMetadataItem] = []
+
+        func add(_ identifier: AVMetadataIdentifier, _ value: String) {
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            let item = AVMutableMetadataItem()
+            item.identifier = identifier
+            item.value = text as NSString
+            items.append(item)
+        }
+
+        func addNumber(_ identifier: AVMetadataIdentifier, _ value: Int?) {
+            guard let value else { return }
+            let item = AVMutableMetadataItem()
+            item.identifier = identifier
+            item.value = NSNumber(value: value)
+            items.append(item)
+        }
+
+        add(.commonIdentifierTitle, track.title)
+        add(.commonIdentifierArtist, track.artist)
+        add(.commonIdentifierAlbumName, track.album)
+        add(.iTunesMetadataAlbumArtist, track.albumArtist)
+        add(.iTunesMetadataUserGenre, track.genre)
+        add(.iTunesMetadataComposer, track.composer)
+        add(.iTunesMetadataUserComment, track.comment)
+        if let year = track.year {
+            add(.iTunesMetadataReleaseDate, String(year))
+        }
+        addNumber(.iTunesMetadataTrackNumber, track.trackNumber)
+        addNumber(.iTunesMetadataDiscNumber, track.discNumber)
+        if let artwork = track.artworkData {
+            let item = AVMutableMetadataItem()
+            item.identifier = .commonIdentifierArtwork
+            item.value = artwork as NSData
+            items.append(item)
+        }
+        return items
+    }
+
+    static func exportMP4(_ track: Track, from url: URL) async {
+        let asset = AVURLAsset(url: url)
+        guard let session = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetPassthrough
+        ) else { return }
+
+        let folder = url.deletingLastPathComponent()
+        let temp = folder.appendingPathComponent(".obelisk-\(UUID().uuidString).m4a")
+        session.outputURL = temp
+        session.outputFileType = .m4a
+        session.metadata = metadata(for: track)
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            session.exportAsynchronously {
+                continuation.resume()
+            }
+        }
+
+        guard session.status == .completed else {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        do {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            print("tag export replace failed: \(error)")
+        }
+    }
+
     static func write(_ track: Track, to url: URL) {
         guard url.pathExtension.lowercased() == "mp3" else { return }
         guard var data = try? Data(contentsOf: url) else { return }

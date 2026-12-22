@@ -80,9 +80,17 @@ final class Library: ObservableObject {
             var made: [Track] = []
             for (url, _) in scoped {
                 guard Self.audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
-                let destination = Self.uniqueDestination(for: url.lastPathComponent, in: folder)
+                // Re-importing a file with the same name replaces it in place
+                // instead of creating "song 1.mp3" duplicates in the library.
+                let destination = folder.appendingPathComponent(url.lastPathComponent)
                 do {
-                    try FileManager.default.copyItem(at: url, to: destination)
+                    let temp = folder.appendingPathComponent(".import-\(UUID().uuidString).tmp")
+                    try FileManager.default.copyItem(at: url, to: temp)
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp)
+                    } else {
+                        try FileManager.default.moveItem(at: temp, to: destination)
+                    }
                     made.append(Self.makeTrack(for: destination))
                 } catch {
                     print("import failed for \(url.lastPathComponent): \(error)")
@@ -93,8 +101,18 @@ final class Library: ObservableObject {
                     url.stopAccessingSecurityScopedResource()
                 }
                 guard !made.isEmpty else { return }
-                for track in made {
-                    self.append(track, to: target)
+                for fresh in made {
+                    if let path = fresh.url?.path,
+                       let existing = self.tracks(for: target).first(where: { $0.url?.path == path }) {
+                        // Same file as before: keep its stable id and replace
+                        // metadata, so no duplicate row appears.
+                        var merged = fresh
+                        merged.id = existing.id
+                        Self.storeCover(fresh.artworkData, for: existing.id)
+                        self.replaceTrack(merged, in: target)
+                    } else {
+                        self.append(fresh, to: target)
+                    }
                 }
                 self.save()
             }
@@ -106,6 +124,24 @@ final class Library: ObservableObject {
             defaultTracks.append(track)
         } else {
             customTracks[playlistID, default: []].append(track)
+        }
+    }
+
+    private func replaceTrack(_ track: Track, in playlistID: UUID) {
+        if playlistID == Self.defaultPlaylistID {
+            if let index = defaultTracks.firstIndex(where: { $0.id == track.id }) {
+                defaultTracks[index] = track
+            } else {
+                defaultTracks.append(track)
+            }
+        } else {
+            var list = customTracks[playlistID] ?? []
+            if let index = list.firstIndex(where: { $0.id == track.id }) {
+                list[index] = track
+            } else {
+                list.append(track)
+            }
+            customTracks[playlistID] = list
         }
     }
 
@@ -162,13 +198,39 @@ final class Library: ObservableObject {
             }
             customTracks[key] = list
         }
+        deduplicateTracks()
         save()
 
-        if updated.source == .local, let url = updated.url,
-           url.pathExtension.lowercased() == "mp3" {
+        guard updated.source == .local, let url = updated.url else { return }
+        let ext = url.pathExtension.lowercased()
+        if ext == "mp3" {
             Task.detached(priority: .utility) {
                 TagWriter.write(updated, to: url)
             }
+        } else if ext == "m4a" || ext == "m4b" {
+            // Rewrite the container in place through a temp file and replace
+            // the original. No new library entry is ever created by tag edits.
+            Task.detached(priority: .utility) {
+                await TagWriter.exportMP4(updated, from: url)
+            }
+        }
+    }
+
+    /// Drops duplicate entries that point at the same file inside one list.
+    private func deduplicateTracks() {
+        func clean(_ list: [Track]) -> [Track] {
+            var seen = Set<String>()
+            var result: [Track] = []
+            result.reserveCapacity(list.count)
+            for track in list {
+                let key = track.url?.standardizedFileURL.path ?? track.id.uuidString
+                if seen.insert(key).inserted { result.append(track) }
+            }
+            return result
+        }
+        defaultTracks = clean(defaultTracks)
+        for key in Array(customTracks.keys) {
+            customTracks[key] = clean(customTracks[key] ?? [])
         }
     }
 
@@ -200,18 +262,43 @@ final class Library: ObservableObject {
         save()
     }
 
+    /// Deleting a playlist removes only the playlist itself. Its songs (and
+    /// files) are kept: each file is moved into Default and the track entries
+    /// are re-used, so nothing is deleted from the device.
     func deletePlaylist(_ playlist: Playlist) {
         guard !playlist.isDefault else { return }
-        if let tracks = customTracks[playlist.id] {
-            for track in tracks {
-                if let url = track.url {
-                    try? FileManager.default.removeItem(at: url)
+        let defaultFolder = folder(for: Self.defaultPlaylistID)
+        try? FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true)
+
+        for var track in customTracks[playlist.id] ?? [] {
+            if let source = track.url, FileManager.default.fileExists(atPath: source.path) {
+                let destination = Self.uniqueDestination(for: source.lastPathComponent, in: defaultFolder)
+                do {
+                    try FileManager.default.moveItem(at: source, to: destination)
+                    track.url = destination
+                } catch {
+                    // Keep the file where it is; never delete anything.
+                }
+            }
+            if let path = track.url?.standardizedFileURL.path {
+                if defaultTracks.contains(where: { $0.url?.standardizedFileURL.path == path }) {
+                    // Already present in Default: keep the existing entry.
+                } else {
+                    defaultTracks.append(track)
                 }
             }
         }
-        try? FileManager.default.removeItem(at: folder(for: playlist.id))
+
+        // Remove the playlist's folder only if every file was moved out; if a
+        // move ever failed, leave the files untouched rather than deleting them.
+        let folderURL = folder(for: playlist.id)
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: folderURL.path)) ?? []
+        if leftovers.isEmpty {
+            try? FileManager.default.removeItem(at: folderURL)
+        }
         customTracks[playlist.id] = nil
         playlists.removeAll { $0.id == playlist.id }
+        deduplicateTracks()
         save()
     }
 
@@ -251,6 +338,7 @@ final class Library: ObservableObject {
         }
 
         guard !jobs.isEmpty else {
+            deduplicateTracks()
             save()
             return
         }
@@ -270,6 +358,7 @@ final class Library: ObservableObject {
                     }
                     self.append(entry.track, to: entry.playlist)
                 }
+                self.deduplicateTracks()
                 self.save()
             }
         }

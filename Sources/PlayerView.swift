@@ -24,11 +24,15 @@ struct PlayerView: View {
     private var track: Track? { app.current }
     private var seed: String { track?.title ?? "Obelisk" }
 
+    /// The left 10% of the screen is the drawer swipe zone, matching the pager.
+    private func isDrawerZone(_ x: CGFloat) -> Bool {
+        x <= UIScreen.main.bounds.width * 0.10
+    }
+
     var body: some View {
         ZStack {
             CoverBackdrop(data: track?.artworkData, seed: seed)
                 .contentShape(Rectangle())
-                .gesture(pageSwipe)
 
             VStack(spacing: 0) {
                 topBar
@@ -48,33 +52,6 @@ struct PlayerView: View {
                     .padding(.trailing, 12)
             }
         }
-        // A swipe starting at the very left edge anywhere on the player opens
-        // the playlists drawer (even over panels). It never triggers on the
-        // cover's horizontal next/previous drags.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24, coordinateSpace: .global)
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard dx > 48,
-                          abs(dx) > abs(dy) * 1.3,
-                          value.startLocation.x < 24 else { return }
-                    openDrawer()
-                }
-        )
-    }
-
-    /// Swipe left on the empty backdrop opens the tracks list. Swiping right
-    /// on the left edge (and the hamburger button) opens the drawer; the cover
-    /// keeps its own next/previous and volume gestures.
-    private var pageSwipe: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onEnded { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dx < -48, abs(dx) > abs(dy) else { return }
-                app.setPage(1)
-            }
     }
 
     private func openDrawer() {
@@ -156,6 +133,16 @@ struct PlayerView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: max(180, UIScreen.main.bounds.height * 0.40))
+            // Report the static cover slot so the pager can ignore page swipes
+            // that start on the artwork (the cover has its own gestures).
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: CoverFramePreferenceKey.self,
+                        value: proxy.frame(in: .global)
+                    )
+                }
+            }
             .offset(
                 x: max(-26, min(26, coverDrag.width * 0.16)),
                 y: max(-18, min(18, coverDrag.height * 0.10))
@@ -168,14 +155,23 @@ struct PlayerView: View {
             // through to the backdrop's page swipe and open the drawer.
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 14)
+                DragGesture(minimumDistance: 14, coordinateSpace: .global)
                     .updating($coverDrag) { value, state, _ in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        // A right swipe starting in the left edge zone belongs
+                        // to the pager (it opens the playlists drawer).
+                        if abs(dx) > abs(dy), dx > 0, isDrawerZone(value.startLocation.x) {
+                            state = .zero
+                            return
+                        }
                         state = value.translation
                     }
                     .onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
                         if abs(dx) > abs(dy) {
+                            if dx > 0, isDrawerZone(value.startLocation.x) { return }
                             if dx < -40 { app.next() }
                             else if dx > 40 { app.previous() }
                         } else {

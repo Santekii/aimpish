@@ -28,6 +28,9 @@ struct LyricsView: View {
     private var track: Track? { app.lyricsTrack ?? app.current }
     private var doc: LyricsDoc? {
         guard let track else { return nil }
+        if script == .romaji, let romaji = app.romajiDoc, !romaji.lines.isEmpty {
+            return romaji
+        }
         return app.lyrics.doc(for: track)
     }
     private var showSearch: Bool { doc == nil || searchOverride }
@@ -67,6 +70,9 @@ struct LyricsView: View {
             syncCurrentLine()
         }
         .onChange(of: app.activeLyrics) { _ in
+            syncCurrentLine()
+        }
+        .onChange(of: app.romajiDoc) { _ in
             syncCurrentLine()
         }
         .onChange(of: app.lyricsOffset) { _ in
@@ -218,11 +224,11 @@ struct LyricsView: View {
     }
 
     private func syncCurrentLine() {
-        guard let track, let doc = app.lyrics.doc(for: track) else {
+        guard doc != nil else {
             if currentLine != -1 { currentLine = -1 }
             return
         }
-        let value = app.lyricLineIndex(for: doc)
+        let value = app.lyricLineIndex(for: doc!)
         if value != currentLine { currentLine = value }
     }
 

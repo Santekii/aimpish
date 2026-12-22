@@ -90,24 +90,8 @@ struct MusicPageView: View {
                     .allowsHitTesting(false)
             }
         }
-            // Swipe right on the list/backdrop returns to the player; a swipe
-            // starting at the very left edge opens the playlists drawer.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 24, coordinateSpace: .global)
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard dx > 48, abs(dx) > abs(dy) * 1.35 else { return }
-                        if value.startLocation.x < 28 {
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                                app.drawerOpen = true
-                            }
-                        } else {
-                            showMenu = false
-                            app.setPage(0)
-                        }
-                    }
-            )
+        // Page swipes are handled centrally by the pager in ContentView:
+        // right returns to the player, left opens Albums in Apple Music mode.
 
         .overlay(alignment: .bottom) { bottomPanel }
         .overlay(alignment: .bottomLeading) {
@@ -184,12 +168,9 @@ struct MusicPageView: View {
                         app.exitAlbum()
                     }
                 }
-            } else if isApple {
-                GlassIconButton(symbol: "square.grid.2x2", size: 38, iconSize: 17) {
-                    showMenu = false
-                    app.setPage(2)
-                }
             } else {
+                // No Albums shortcut here: albums are reached only by swiping
+                // left in Apple Music mode.
                 GlassIconButton(symbol: "ellipsis", size: 38, iconSize: 18) {
                     withAnimation(.easeOut(duration: 0.16)) {
                         showMenu.toggle()
@@ -248,13 +229,15 @@ struct MusicPageView: View {
 
             Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 4)
 
-            menuButton(symbol: "square.and.arrow.down", title: "Импорт файлов") {
-                showMenu = false
-                showImporter = true
-            }
-            menuButton(symbol: "arrow.clockwise", title: "Пересканировать") {
-                showMenu = false
-                app.library.rescan()
+            if !isApple {
+                menuButton(symbol: "square.and.arrow.down", title: "Импорт файлов") {
+                    showMenu = false
+                    showImporter = true
+                }
+                menuButton(symbol: "arrow.clockwise", title: "Пересканировать") {
+                    showMenu = false
+                    app.library.rescan()
+                }
             }
             if let current = app.current, current.source == .local {
                 menuButton(symbol: "waveform.badge.plus", title: "Восстановить песню") {
@@ -348,17 +331,7 @@ struct MusicPageView: View {
 
     private func trackRow(index: Int, track: Track) -> some View {
         let playing = app.current?.id == track.id
-        return Button {
-            if selectionMode {
-                if track.source == .local {
-                    if selected.contains(track.id) { selected.remove(track.id) }
-                    else { selected.insert(track.id) }
-                }
-            } else {
-                app.play(track, queue: tracks)
-            }
-        } label: {
-            HStack(spacing: 8) {
+        return HStack(spacing: 8) {
                 if selectionMode {
                     Image(systemName: selected.contains(track.id) ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 16))
@@ -415,17 +388,25 @@ struct MusicPageView: View {
                 Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
             }
             .contentShape(Rectangle())
-        }
-        .buttonStyle(ObeliskButtonStyle())
-        .contextMenu {
-            if track.source == .local {
-                Button {
-                    restore(track)
-                } label: {
-                    Label("Восстановить песню", systemImage: "waveform.badge.plus")
+            .modifier(TrackRowTapModifier {
+                if selectionMode {
+                    if track.source == .local {
+                        if selected.contains(track.id) { selected.remove(track.id) }
+                        else { selected.insert(track.id) }
+                    }
+                } else {
+                    app.play(track, queue: tracks)
+                }
+            })
+            .contextMenu {
+                if track.source == .local {
+                    Button {
+                        restore(track)
+                    } label: {
+                        Label("Восстановить песню", systemImage: "waveform.badge.plus")
+                    }
                 }
             }
-        }
     }
 
     private func rowTitle(_ track: Track) -> String {
@@ -670,5 +651,35 @@ struct MusicPageView: View {
             guard bannerToken == token else { return }
             withAnimation(.easeOut(duration: 0.25)) { restoreBanner = nil }
         }
+    }
+}
+
+/// Row tap handling that never fires while the finger is scrolling or
+/// swiping. The gesture is simultaneous with the ScrollView and the pager, so
+/// a vertical scroll scrolls and a horizontal page swipe pages without also
+/// opening a song; only a short, almost motionless tap triggers the action.
+private struct TrackRowTapModifier: ViewModifier {
+    let action: () -> Void
+    @GestureState private var pressed = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed ? 0.985 : 1)
+            .animation(.easeOut(duration: 0.08), value: pressed)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($pressed) { value, state, _ in
+                        let dx = abs(value.translation.width)
+                        let dy = abs(value.translation.height)
+                        if dx < 8, dy < 8 { state = true }
+                    }
+                    .onEnded { value in
+                        let dx = abs(value.translation.width)
+                        let dy = abs(value.translation.height)
+                        guard dx < 10, dy < 10 else { return }
+                        action()
+                    }
+            )
     }
 }

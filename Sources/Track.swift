@@ -20,7 +20,7 @@ enum RepeatMode: String, Codable, CaseIterable {
 }
 
 struct Track: Identifiable, Hashable, Codable {
-    let id: UUID
+    var id: UUID
     var source: TrackSource
     var url: URL?
     var persistentID: UInt64?

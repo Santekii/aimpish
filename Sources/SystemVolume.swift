@@ -18,8 +18,14 @@ final class SystemVolumeController: NSObject {
     /// buttons or our own `set`).
     var onChange: ((Float) -> Void)?
 
+    /// Called on every light poll with the current volume. Lets the app react
+    /// to "playing while volume is already zero" even without a change event.
+    var onTick: ((Float) -> Void)?
+
     private(set) var value: Float = 0.5
     private var observer: NSKeyValueObservation?
+    private var sliderObserver: NSKeyValueObservation?
+    private weak var observedSlider: UISlider?
     private var pollTimer: Timer?
 
     private var slider: UISlider? {
@@ -27,6 +33,30 @@ final class SystemVolumeController: NSObject {
             return direct
         }
         return Self.findSlider(in: volumeView)
+    }
+
+    /// System volume as reported by the system volume slider (reliable for
+    /// hardware buttons and Control Center), falling back to AVAudioSession.
+    private func resolvedVolume() -> Float {
+        if let slider { return slider.value }
+        return AVAudioSession.sharedInstance().outputVolume
+    }
+
+    private func observeSliderIfNeeded() {
+        guard let slider else { return }
+        if observedSlider !== slider {
+            observedSlider = slider
+            sliderObserver = slider.observe(\.value, options: [.new]) { [weak self] _, change in
+                guard let next = change.newValue else { return }
+                DispatchQueue.main.async { self?.update(next) }
+            }
+            update(slider.value)
+        }
+    }
+
+    func prime() {
+        volumeView.layoutIfNeeded()
+        observeSliderIfNeeded()
     }
 
     private static func findSlider(in view: UIView) -> UISlider? {
@@ -42,29 +72,48 @@ final class SystemVolumeController: NSObject {
         volumeView.showsRouteButton = false
         volumeView.showsVolumeSlider = true
         // Keep the system control "visible" (alpha > 0) so MPVolumeView keeps
-        // driving hardware volume; the SwiftUI host makes it invisible.
+        // driving hardware volume; the SwiftUI host makes it invisible and
+        // non-interactive.
         volumeView.alpha = 1
-        volumeView.isUserInteractionEnabled = false
+        volumeView.isUserInteractionEnabled = true
         value = min(max(AVAudioSession.sharedInstance().outputVolume, 0), 1)
 
         observer = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
             guard let next = change.newValue else { return }
             DispatchQueue.main.async {
-                self?.update(next)
+                guard let self else { return }
+                // The MPVolumeView slider is the primary source; the session
+                // reading is only a fallback when the slider is unavailable.
+                if self.slider == nil { self.update(next) }
             }
         }
 
-        // KVO on outputVolume only fires reliably while our own audio session
-        // is active, so hardware volume buttons were missed while another app
-        // (Apple Music) owned playback. A light main-runloop poll catches every
-        // change regardless of who changed the volume.
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshVolume),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+
+        // Hardware volume buttons change the MPVolumeView slider (and
+        // AVAudioSession.outputVolume). Observe the slider directly and also
+        // poll both lightly, so zero/greater-than-zero is noticed regardless
+        // of how the volume was changed or which player currently plays.
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.update(AVAudioSession.sharedInstance().outputVolume)
+            self.observeSliderIfNeeded()
+            let current = self.resolvedVolume()
+            self.update(current)
+            self.onTick?(current)
         }
-        timer.tolerance = 0.08
+        timer.tolerance = 0.04
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+    }
+
+    @objc private func refreshVolume() {
+        observeSliderIfNeeded()
+        update(resolvedVolume())
     }
 
     private func update(_ next: Float) {
@@ -106,6 +155,9 @@ struct SystemVolumeView: UIViewRepresentable {
         view.showsRouteButton = false
         view.showsVolumeSlider = true
         view.tintColor = .clear
+        DispatchQueue.main.async {
+            SystemVolumeController.shared.prime()
+        }
         return view
     }
 

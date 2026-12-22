@@ -4,12 +4,10 @@ struct DrawerView: View {
     @EnvironmentObject private var app: AppState
 
     private enum ConfirmAction: Identifiable {
-        case clearDefault
         case delete(Playlist)
 
         var id: String {
             switch self {
-            case .clearDefault: return "clear-default"
             case .delete(let playlist): return "delete-\(playlist.id.uuidString)"
             }
         }
@@ -61,40 +59,34 @@ struct DrawerView: View {
                     .ignoresSafeArea()
             }
             .shadow(color: .black.opacity(0.45), radius: 24, x: 10)
-            .transition(.move(edge: .leading))
-            // Swipe left closes the drawer; it never closes on its own.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 22)
-                    .onEnded { value in
-                        if value.translation.width < -46 { close() }
-                    }
-            )
             .alert(item: $confirmAction) { action in
                 switch action {
-                case .clearDefault:
-                    return Alert(
-                        title: Text("Удалить все треки из Default?"),
-                        message: Text("Файлы будут удалены с устройства."),
-                        primaryButton: .destructive(Text("Удалить")) {
-                            app.library.clear(Library.defaultPlaylistID)
-                        },
-                        secondaryButton: .cancel(Text("Отмена"))
-                    )
                 case .delete(let playlist):
                     return Alert(
                         title: Text("Удалить плейлист «\(playlist.name)»?"),
-                        message: Text("Файлы плейлиста также будут удалены."),
+                        message: Text("Удалится только плейлист. Треки останутся в Default."),
                         primaryButton: .destructive(Text("Удалить")) {
                             if app.selection == .local(playlist.id) {
                                 app.selection = .local(Library.defaultPlaylistID)
                             }
-                            app.library.deletePlaylist(playlist)
+                            app.deletePlaylist(playlist)
                         },
                         secondaryButton: .cancel(Text("Отмена"))
                     )
                 }
             }
         }
+        // Swipe left anywhere on the drawer (all 100% of the screen while it
+        // is open) closes it. The drawer never closes by itself.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx < -50, abs(dx) > abs(dy) * 1.15 else { return }
+                    close()
+                }
+        )
     }
 
     private var topBar: some View {
@@ -143,10 +135,10 @@ struct DrawerView: View {
         drawerRow(
             icon: "list.bullet",
             name: "Default",
-            deletable: true,
+            deletable: false,
             active: app.selection == .local(Library.defaultPlaylistID),
             onSelect: { choose(.local(Library.defaultPlaylistID)) },
-            onDelete: { confirmAction = .clearDefault },
+            onDelete: nil,
             onRename: {
                 guard let playlist = app.library.playlist(Library.defaultPlaylistID) else { return }
                 renameTarget = playlist

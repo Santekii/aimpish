@@ -118,6 +118,14 @@ private struct PlayerProgressBody: View {
             }
             .padding(.horizontal, 4)
             .padding(.top, 4)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ProgressFramePreferenceKey.self,
+                        value: proxy.frame(in: .global)
+                    )
+                }
+            }
         }
     }
 }
