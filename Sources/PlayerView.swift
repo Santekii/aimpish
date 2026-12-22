@@ -48,24 +48,32 @@ struct PlayerView: View {
                     .padding(.trailing, 12)
             }
         }
+        // A swipe starting at the very left edge anywhere on the player opens
+        // the playlists drawer (even over panels). It never triggers on the
+        // cover's horizontal next/previous drags.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx > 48,
+                          abs(dx) > abs(dy) * 1.3,
+                          value.startLocation.x < 24 else { return }
+                    openDrawer()
+                }
+        )
     }
 
-    /// Swipe right on the empty backdrop opens the playlists drawer, swipe
-    /// left opens the tracks list. The cover keeps its own next/previous and
-    /// volume gestures.
+    /// Swipe left on the empty backdrop opens the tracks list. Swiping right
+    /// on the left edge (and the hamburger button) opens the drawer; the cover
+    /// keeps its own next/previous and volume gestures.
     private var pageSwipe: some Gesture {
         DragGesture(minimumDistance: 24)
             .onEnded { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                guard abs(dx) > abs(dy), abs(dx) > 48 else { return }
-                if dx > 0 {
-                    // Only a swipe starting at the left edge opens the drawer.
-                    guard value.startLocation.x < 28 else { return }
-                    openDrawer()
-                } else {
-                    app.setPage(1)
-                }
+                guard dx < -48, abs(dx) > abs(dy) else { return }
+                app.setPage(1)
             }
     }
 
