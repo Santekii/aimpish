@@ -15,6 +15,10 @@ struct LyricsView: View {
     @State private var errorText: String?
     @State private var lastScrolledIndex = -2
     @State private var currentLine = -1
+    /// Set when the user asked for lyrics search explicitly (even though a
+    /// document is already attached): shows the search list until a text is
+    /// picked or "back to lyrics" is tapped.
+    @State private var searchOverride = false
     @AppStorage("lyricsScript") private var scriptRaw = LyricsScript.original.rawValue
 
     private var script: LyricsScript {
@@ -26,7 +30,7 @@ struct LyricsView: View {
         guard let track else { return nil }
         return app.lyrics.doc(for: track)
     }
-    private var showSearch: Bool { doc == nil }
+    private var showSearch: Bool { doc == nil || searchOverride }
 
     var body: some View {
         ZStack {
@@ -47,8 +51,17 @@ struct LyricsView: View {
             }
         }
         .onAppear {
-            prepare()
+            if app.forceLyricsSearch {
+                app.forceLyricsSearch = false
+                searchOverride = true
+                Task { @MainActor in await runSearch("") }
+            } else if searchOverride == false {
+                prepare()
+            }
             syncCurrentLine()
+        }
+        .task(id: scriptRaw) {
+            if script == .romaji { app.loadRomajiIfNeeded() }
         }
         .onReceive(app.clock.$position) { _ in
             syncCurrentLine()
@@ -111,8 +124,12 @@ struct LyricsView: View {
                 Spacer(minLength: 0)
             }
 
-            if let doc, !doc.lines.isEmpty {
+            if !showSearch, let doc, !doc.lines.isEmpty {
                 scriptMenu
+            } else if searchOverride, doc != nil {
+                GlassIconButton(symbol: "text.alignleft", size: 38, iconSize: 15) {
+                    searchOverride = false
+                }
             } else {
                 Color.clear.frame(width: 38, height: 38)
             }
@@ -149,10 +166,10 @@ struct LyricsView: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .frame(minWidth: 38, minHeight: 38)
-            .glass(19, interactive: true)
+            .glass(19)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.94, opacity: 0.75))
         .accessibilityLabel("Язык текста")
     }
 
@@ -224,10 +241,10 @@ struct LyricsView: View {
         }
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(.white.opacity(0.88))
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.93, opacity: 0.62))
         .padding(.horizontal, 14)
         .frame(height: 38)
-        .glass(19, interactive: true)
+        .glass(19)
     }
 
     private var offsetLabel: String {
@@ -247,7 +264,7 @@ struct LyricsView: View {
                                 app.seek(to: max(0, time - app.lyricsOffset))
                             }
                         } label: {
-                            Text(display(line.text))
+                            Text(display(line.text, index: index))
                                 .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(.white)
                                 .multilineTextAlignment(.center)
@@ -258,7 +275,7 @@ struct LyricsView: View {
                                 .animation(.spring(response: 0.46, dampingFraction: 0.84), value: currentIndex)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ObeliskButtonStyle(scale: 1.0, opacity: 0.86))
                         .id(index)
                     }
                 }
@@ -294,10 +311,10 @@ struct LyricsView: View {
         }
     }
 
-    private func display(_ raw: String) -> String {
+    private func display(_ raw: String, index: Int) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "♪" }
-        return Transliteration.render(raw, as: script)
+        return app.displayText(raw, at: index, script: script)
     }
 
     private func lineOpacity(_ index: Int, current: Int) -> Double {
@@ -382,7 +399,7 @@ struct LyricsView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.45))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle())
             }
         }
         .padding(.horizontal, 13)
@@ -456,7 +473,7 @@ struct LyricsView: View {
             .glass(14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.98, opacity: 0.65))
     }
 
     private var bottomBar: some View {
@@ -485,9 +502,10 @@ struct LyricsView: View {
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .frame(height: 44)
-            .glass(14, interactive: true)
+            .glass(14)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.96, opacity: 0.7))
     }
 
     // MARK: - Paste sheet
@@ -574,6 +592,7 @@ struct LyricsView: View {
                 candidates = []
                 query = ""
                 hasSearched = false
+                searchOverride = false
             } else {
                 errorText = "Не удалось получить текст с этой страницы"
             }
@@ -593,5 +612,6 @@ struct LyricsView: View {
         pasteText = ""
         candidates = []
         hasSearched = false
+        searchOverride = false
     }
 }

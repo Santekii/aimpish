@@ -163,10 +163,10 @@ struct TempoPitchView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 38, height: 38)
-                .glassCircle(interactive: true)
-                .contentShape(Rectangle())
+                .glassCircle()
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.9, opacity: 0.7))
     }
 
     private func actionButton(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
@@ -176,8 +176,9 @@ struct TempoPitchView: View {
                 .foregroundStyle(prominent ? Theme.pink : .white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .glass(14, tint: prominent ? Theme.pink.opacity(0.16) : nil, interactive: true)
+                .glass(14, tint: prominent ? Theme.pink.opacity(0.16) : nil)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.97, opacity: 0.7))
     }
 }

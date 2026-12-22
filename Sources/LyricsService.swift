@@ -232,6 +232,91 @@ final class LyricsStore: ObservableObject {
         return doc
     }
 
+    // MARK: - Romaji (fetched, not transliterated)
+
+    private var romajiParsed: [String: LyricsDoc] = [:]
+    private var romajiInFlight: Set<String> = []
+
+    /// Looks for an already romanised lyrics text (Genius/LRCLIB "romaji" /
+    /// "romanized" pages) instead of transliterating kana ourselves.
+    func resolveRomaji(for track: Track) async -> LyricsDoc? {
+        let key = track.identity
+        if let cached = romajiParsed[key] { return cached }
+        guard romajiInFlight.insert(key).inserted else { return nil }
+        defer { romajiInFlight.remove(key) }
+
+        let title = track.title
+        let artist = track.artist
+        let queries = [
+            "\(artist) \(title) romaji",
+            "\(title) romaji lyrics",
+            "\(title) romanized"
+        ]
+        var candidates: [LyricsCandidate] = []
+        for query in queries {
+            candidates.append(contentsOf: await searchGenius(query: query, track: track))
+            if candidates.contains(where: Self.isRomajiCandidate) { break }
+        }
+        // Also ask LRCLIB by keyword.
+        var components = URLComponents(string: "https://lrclib.net/api/search")!
+        components.queryItems = [URLQueryItem(name: "q", value: "\(artist) \(title) romaji".trimmingCharacters(in: .whitespaces))]
+        if let url = components.url {
+            for item in await fetchLrclib(url) {
+                let raw = [item.syncedLyrics, item.plainLyrics].compactMap { $0 }.first { !$0.isEmpty }
+                guard let raw else { continue }
+                let doc = LyricsParser.parse(raw, source: "LRCLIB ROMAJI")
+                if Self.looksRomanised(doc) {
+                    romajiParsed[key] = doc
+                    return doc
+                }
+            }
+        }
+
+        let ordered = candidates.filter(Self.isRomajiCandidate) + candidates.filter { !Self.isRomajiCandidate($0) }
+        for candidate in ordered.prefix(6) {
+            let raw: String?
+            if let plain = candidate.plain, !plain.isEmpty {
+                raw = plain
+            } else if let lrc = candidate.lrc, !lrc.isEmpty {
+                raw = lrc
+            } else if let url = candidate.remoteURL, let html = await fetchString(url) {
+                raw = await Task.detached(priority: .userInitiated) {
+                    LyricsStore.extractGeniusLyrics(from: html)
+                }.value
+            } else {
+                raw = nil
+            }
+            guard let raw, !raw.isEmpty else { continue }
+            let doc = LyricsParser.parse(raw, source: candidate.source.uppercased() + " ROMAJI")
+            guard Self.looksRomanised(doc) || Self.isRomajiCandidate(candidate) else { continue }
+            romajiParsed[key] = doc
+            return doc
+        }
+        return nil
+    }
+
+    private static func isRomajiCandidate(_ candidate: LyricsCandidate) -> Bool {
+        let title = candidate.title.lowercased()
+        return title.contains("romaji")
+            || title.contains("romanized")
+            || title.contains("romanised")
+            || title.contains("romanization")
+    }
+
+    /// True when the text is mostly Latin letters (already romanised rather
+    /// than kana/kanji/cyrillic).
+    private static func looksRomanised(_ doc: LyricsDoc) -> Bool {
+        var latin = 0
+        var other = 0
+        for line in doc.lines {
+            for scalar in line.text.unicodeScalars {
+                guard CharacterSet.letters.contains(scalar) else { continue }
+                if scalar.value < 128 { latin += 1 } else { other += 1 }
+            }
+        }
+        return latin >= 40 && Double(latin) / Double(max(latin + other, 1)) > 0.85
+    }
+
     // MARK: - Search
 
     func search(query: String, for track: Track, sourceFilter: String? = nil) async -> [LyricsCandidate] {
@@ -296,7 +381,11 @@ final class LyricsStore: ObservableObject {
         }
         if let url = candidate.remoteURL {
             guard let html = await fetchString(url) else { return nil }
-            guard let text = Self.extractGeniusLyrics(from: html), !text.isEmpty else { return nil }
+            // HTML parsing is regex-heavy: keep it off the main thread.
+            let text = await Task.detached(priority: .userInitiated) {
+                LyricsStore.extractGeniusLyrics(from: html)
+            }.value
+            guard let text, !text.isEmpty else { return nil }
             return LyricsParser.parse(text, source: candidate.source.uppercased())
         }
         return nil
@@ -480,7 +569,7 @@ final class LyricsStore: ObservableObject {
         return candidates
     }
 
-    static func extractGeniusLyrics(from html: String) -> String? {
+    nonisolated static func extractGeniusLyrics(from html: String) -> String? {
         let ns = html as NSString
         guard let openRegex = try? NSRegularExpression(
             pattern: "<div[^>]*data-lyrics-container=\"true\"[^>]*>",
@@ -523,7 +612,7 @@ final class LyricsStore: ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func cleanHTML(_ html: String) -> String {
+    nonisolated private static func cleanHTML(_ html: String) -> String {
         var text = html
         text = text.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
         text = text.replacingOccurrences(of: "(?i)</p>", with: "\n", options: .regularExpression)
@@ -533,7 +622,7 @@ final class LyricsStore: ObservableObject {
         return text
     }
 
-    private static func decodeEntities(_ value: String) -> String {
+    nonisolated private static func decodeEntities(_ value: String) -> String {
         var text = value
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")

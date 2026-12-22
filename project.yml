@@ -30,7 +30,11 @@ targets:
           - audio
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        UILaunchScreen: {}
+        UILaunchStoryboardName: LaunchScreen
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIRequiresFullScreen: true
+        LSApplicationCategoryType: public.app-category.entertainment
         UIUserInterfaceStyle: Dark
         NSAppleMusicUsageDescription: "Obelisk показывает песни из вашей медиатеки и управляет их воспроизведением."
         ITSAppUsesNonExemptEncryption: false

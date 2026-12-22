@@ -138,7 +138,7 @@ struct AlbumsPageView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle())
     }
 
     private func albumListRow(_ album: Album) -> some View {
@@ -172,7 +172,7 @@ struct AlbumsPageView: View {
             .frame(height: 64)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle())
     }
 
     private func albumSubtitle(_ album: Album) -> String {

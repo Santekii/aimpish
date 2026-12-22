@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import UIKit
 
 func rateText(_ value: Float) -> String {
     var text = String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
@@ -15,8 +17,6 @@ func pitchText(_ value: Float) -> String {
 
 struct PlayerView: View {
     @EnvironmentObject private var app: AppState
-    @State private var volumeHUD: Float?
-    @State private var hudToken = 0
     /// Live finger offset while dragging the cover, for a cheap transform-only
     /// reaction (tilt on horizontal, dip on vertical). Resets on release.
     @GestureState private var coverDrag: CGSize = .zero
@@ -27,6 +27,8 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             CoverBackdrop(data: track?.artworkData, seed: seed)
+                .contentShape(Rectangle())
+                .gesture(pageSwipe)
 
             VStack(spacing: 0) {
                 topBar
@@ -45,10 +47,32 @@ struct PlayerView: View {
                     .padding(.top, 58)
                     .padding(.trailing, 12)
             }
+        }
+    }
 
-            if let volumeHUD {
-                volumeOverlay(volumeHUD)
+    /// Swipe right on the empty backdrop opens the playlists drawer, swipe
+    /// left opens the tracks list. The cover keeps its own next/previous and
+    /// volume gestures.
+    private var pageSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard abs(dx) > abs(dy), abs(dx) > 48 else { return }
+                if dx > 0 {
+                    // Only a swipe starting at the left edge opens the drawer.
+                    guard value.startLocation.x < 28 else { return }
+                    openDrawer()
+                } else {
+                    app.setPage(1)
+                }
             }
+    }
+
+    private func openDrawer() {
+        app.showPlayerMenu = false
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+            app.drawerOpen = true
         }
     }
 
@@ -58,10 +82,7 @@ struct PlayerView: View {
         GlassGroup(spacing: 8) {
             HStack(spacing: 10) {
                 GlassIconButton(symbol: "line.3.horizontal", size: 42, iconSize: 18) {
-                    app.showPlayerMenu = false
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        app.drawerOpen = true
-                    }
+                    openDrawer()
                 }
 
                 LyricsStripView()
@@ -83,9 +104,9 @@ struct PlayerView: View {
                 guard let track = app.current else { return }
                 app.openTags(for: track)
             }
-            menuRow(symbol: "text.alignleft", title: "Текст") {
+            menuRow(symbol: "magnifyingglass", title: "Найти текст") {
                 guard let track = app.current else { return }
-                app.openLyrics(for: track)
+                app.openLyricsSearch(for: track)
             }
         }
         .padding(6)
@@ -108,35 +129,25 @@ struct PlayerView: View {
             .frame(height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.98, opacity: 0.62))
     }
 
     // MARK: - Cover
 
+    /// Fixed slot: always 40% of the screen height, so the layout never moves.
+    /// The artwork itself is aspect-fit inside it — never cropped, never
+    /// stretched; a wide cover simply becomes shorter inside the same slot.
     private var cover: some View {
-        // `Color.clear` + aspectRatio fixes the slot to a perfect square;
-        // the artwork is drawn in an overlay so a wide/tall cover can never
-        // stretch or shrink the player layout.
-        Color.clear
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+        FittedCover(data: track?.artworkData, seed: seed, radius: 26)
             .overlay {
-                CoverArt(data: track?.artworkData, seed: seed, radius: 26)
-                    .overlay {
-                        if track == nil {
-                            Image(systemName: "music.note")
-                                .font(.system(size: 56, weight: .thin))
-                                .foregroundStyle(.white.opacity(0.85))
-                        }
-                    }
-                    .overlay(CoverSheen(radius: 26))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .strokeBorder(.white.opacity(0.28), lineWidth: 1)
-                    )
+                if track == nil {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 56, weight: .thin))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
+            .frame(maxWidth: .infinity)
+            .frame(height: max(180, UIScreen.main.bounds.height * 0.40))
             .offset(
                 x: max(-26, min(26, coverDrag.width * 0.16)),
                 y: max(-18, min(18, coverDrag.height * 0.10))
@@ -144,8 +155,9 @@ struct PlayerView: View {
             .rotationEffect(.degrees(Double(max(-7, min(7, coverDrag.width / 26)))))
             .scaleEffect(1 - min(max(abs(coverDrag.width), abs(coverDrag.height)) / 1400, 0.05))
             .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.72), value: coverDrag)
-            .padding(.horizontal, 26)
-            .padding(.top, 2)
+            // Gesture hit area is the artwork itself (plus its shadow), before
+            // the side margins: swipes starting at the very left edge fall
+            // through to the backdrop's page swipe and open the drawer.
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 14)
@@ -163,10 +175,11 @@ struct PlayerView: View {
                             let current = SystemVolumeController.shared.value
                             let next = min(max(current - Float(dy / 260), 0), 1)
                             SystemVolumeController.shared.set(next)
-                            showVolume(next)
                         }
                     }
             )
+            .padding(.horizontal, 26)
+            .padding(.top, 2)
     }
 
     private var pills: some View {
@@ -220,7 +233,7 @@ struct PlayerView: View {
             }
             .font(.system(size: 12))
             .foregroundStyle(.white.opacity(0.92))
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle())
             .padding(.horizontal, 4)
             .padding(.top, 8)
         }
@@ -272,40 +285,8 @@ struct PlayerView: View {
             }
         }
         .foregroundStyle(.white)
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.88, opacity: 0.7))
         .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - Volume HUD
-
-    private func showVolume(_ value: Float) {
-        hudToken += 1
-        let token = hudToken
-        volumeHUD = value
-        Task {
-            try? await Task.sleep(nanoseconds: 1_100_000_000)
-            if hudToken == token {
-                withAnimation(.easeOut(duration: 0.25)) { volumeHUD = nil }
-            }
-        }
-    }
-
-    private func volumeOverlay(_ value: Float) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: value <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(.white)
-            ZStack(alignment: .bottom) {
-                Capsule().fill(.white.opacity(0.18))
-                Capsule().fill(.white)
-                    .frame(height: max(4, 76 * CGFloat(max(0, min(1, value)))))
-            }
-            .frame(width: 6, height: 76)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .glass(20)
-        .transition(.opacity)
     }
 }
 

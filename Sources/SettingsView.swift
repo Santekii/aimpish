@@ -170,7 +170,7 @@ struct SettingsView: View {
                                     )
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObeliskButtonStyle())
                 }
             }
         }

@@ -91,7 +91,11 @@ final class AppleMusicService: ObservableObject {
                 self.syncNowPlaying()
                 if let pending = self.pendingPlay {
                     self.pendingPlay = nil
-                    self.play(pending.track, queue: pending.queue)
+                    // Only replay if the track really appeared, otherwise a
+                    // missing item would re-trigger loadLibrary in an endless loop.
+                    if map[pending.track.id] != nil {
+                        self.play(pending.track, queue: pending.queue)
+                    }
                 }
             }
         }
@@ -113,11 +117,28 @@ final class AppleMusicService: ObservableObject {
     }
 
     private func play(item: MPMediaItem, track: Track, queue: [Track]) {
-        let queueItems = queue.compactMap { itemsByID[$0.id] }
-        let collection = queueItems.isEmpty ? MPMediaItemCollection(items: [item]) : MPMediaItemCollection(items: queueItems)
-        player.setQueue(with: collection)
-        player.nowPlayingItem = item
-        player.prepareToPlay()
+        // Never hand the whole queue (potentially thousands of MPMediaItems)
+        // to `MPMediaItemCollection(items:)`: archiving it to mediaserverd
+        // inside `setQueue` froze the main thread for seconds on every tap.
+        // Queue a bounded window in the playlist's own order around the tapped
+        // song instead (≈70 songs ahead, ≈24 behind).
+        var ordered: [MPMediaItem] = []
+        if let tapped = queue.firstIndex(where: { $0.id == track.id }) {
+            let lower = max(0, tapped - 24)
+            let upper = min(queue.count, max(tapped + 72, lower + 1))
+            ordered.reserveCapacity(upper - lower)
+            for entry in queue[lower..<upper] {
+                if let queued = itemsByID[entry.id] {
+                    ordered.append(queued)
+                }
+            }
+        }
+        if !ordered.contains(where: { $0.persistentID == item.persistentID }) {
+            ordered = [item]
+        }
+        let collection = MPMediaItemCollection(items: ordered)
+        let descriptor = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: collection, startItem: item)
+        player.setQueue(with: descriptor)
         player.play()
 
         nowPlaying = track
@@ -167,8 +188,51 @@ final class AppleMusicService: ObservableObject {
 
     // MARK: - Sync
 
+    /// Snapshot read on the background poll queue: every MPMusicPlayerController
+    /// getter is a synchronous XPC round-trip, and doing them on the main thread
+    /// during `nowPlayingItemDidChange` blocked the UI while mediaserverd was
+    /// busy switching queues.
+    private struct SyncSnapshot: @unchecked Sendable {
+        var persistentID: MPMediaEntityPersistentID?
+        var item: MPMediaItem?
+        var duration: TimeInterval
+        var time: TimeInterval
+        var playing: Bool
+    }
+
+    private var syncInFlight = false
+    private var syncAgain = false
+
     private func syncNowPlaying() {
-        guard let item = player.nowPlayingItem else {
+        if syncInFlight {
+            syncAgain = true
+            return
+        }
+        syncInFlight = true
+        let player = self.player
+        pollQueue.async { [weak self] in
+            let item = player.nowPlayingItem
+            let snapshot = SyncSnapshot(
+                persistentID: item?.persistentID,
+                item: item,
+                duration: item?.playbackDuration ?? 0,
+                time: item == nil ? 0 : player.currentPlaybackTime,
+                playing: item != nil && player.playbackState == .playing
+            )
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncInFlight = false
+                self.applySync(snapshot)
+                if self.syncAgain {
+                    self.syncAgain = false
+                    self.syncNowPlaying()
+                }
+            }
+        }
+    }
+
+    private func applySync(_ snapshot: SyncSnapshot) {
+        guard let pid = snapshot.persistentID else {
             if nowPlaying != nil { nowPlaying = nil }
             if isPlaying { isPlaying = false }
             position = 0
@@ -176,19 +240,22 @@ final class AppleMusicService: ObservableObject {
             onPosition?(0)
             return
         }
-        let id = Self.trackID(for: item.persistentID)
+        let id = Self.trackID(for: pid)
         // Only touch @Published properties when the value really changed:
         // every redundant publish re-rendered the complete UI.
-        if nowPlaying?.id != id || nowPlaying == nil {
-            nowPlaying = tracks.first { $0.id == id } ?? Self.makeTrack(from: item, artwork: nil)
+        if nowPlaying?.id != id {
+            if let known = tracks.first(where: { $0.id == id }) {
+                nowPlaying = known
+            } else if let item = snapshot.item {
+                nowPlaying = Self.makeTrack(from: item, artwork: nil)
+            }
         }
-        let newDuration = item.playbackDuration
+        let newDuration = snapshot.duration
         if abs(duration - newDuration) > 0.05 { duration = newDuration }
-        let time = player.currentPlaybackTime
+        let time = snapshot.time
         position = time
         onPosition?(time)
-        let playing = player.playbackState == .playing
-        if isPlaying != playing { isPlaying = playing }
+        if isPlaying != snapshot.playing { isPlaying = snapshot.playing }
     }
 
     private func startTimer() {
@@ -311,7 +378,7 @@ final class AppleMusicService: ObservableObject {
 
     @objc private func playbackStateChanged() {
         Task { @MainActor in
-            self.isPlaying = self.player.playbackState == .playing
+            self.syncNowPlaying()
         }
     }
 

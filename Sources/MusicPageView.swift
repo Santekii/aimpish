@@ -23,6 +23,8 @@ struct MusicPageView: View {
     @State private var restoreBanner: String?
     @State private var restoreFailed = false
     @State private var bannerToken = 0
+    @State private var showRename = false
+    @State private var renameText = ""
     @FocusState private var searchFocused: Bool
 
     private var isApple: Bool { app.isApplePlaylist }
@@ -88,6 +90,25 @@ struct MusicPageView: View {
                     .allowsHitTesting(false)
             }
         }
+            // Swipe right on the list/backdrop returns to the player; a swipe
+            // starting at the very left edge opens the playlists drawer.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard dx > 48, abs(dx) > abs(dy) * 1.35 else { return }
+                        if value.startLocation.x < 28 {
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                                app.drawerOpen = true
+                            }
+                        } else {
+                            showMenu = false
+                            app.setPage(0)
+                        }
+                    }
+            )
+
         .overlay(alignment: .bottom) { bottomPanel }
         .overlay(alignment: .bottomLeading) {
             // Sits above the bottom panel (116pt tall + 18pt bottom inset) so it
@@ -100,7 +121,7 @@ struct MusicPageView: View {
                         .frame(width: 54, height: 54)
                         .glassCircle()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle())
                 .padding(.leading, 22)
                 .padding(.bottom, 130)
             }
@@ -179,6 +200,15 @@ struct MusicPageView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
+        .alert("Переименовать плейлист", isPresented: $showRename) {
+            TextField("Название", text: $renameText)
+            Button("Сохранить") {
+                if case .local(let id) = app.selection {
+                    app.library.renamePlaylist(id, to: renameText)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
     }
 
     private var title: String {
@@ -213,7 +243,7 @@ struct MusicPageView: View {
                     .frame(height: 40)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle())
             }
 
             Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 4)
@@ -232,10 +262,22 @@ struct MusicPageView: View {
                     restore(current)
                 }
             }
+            if canRenamePlaylist {
+                menuButton(symbol: "pencil", title: "Переименовать плейлист") {
+                    showMenu = false
+                    renameText = app.playlistTitle
+                    showRename = true
+                }
+            }
         }
         .padding(6)
         .frame(width: 220)
         .glass(18)
+    }
+
+    private var canRenamePlaylist: Bool {
+        guard !isAlbum, case .local = app.selection else { return false }
+        return true
     }
 
     private func menuButton(symbol: String, title: String, action: @escaping () -> Void) -> some View {
@@ -253,7 +295,7 @@ struct MusicPageView: View {
             .frame(height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle())
     }
 
     private var searchField: some View {
@@ -274,7 +316,7 @@ struct MusicPageView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle())
             }
         }
         .padding(.horizontal, 12)
@@ -374,7 +416,7 @@ struct MusicPageView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle())
         .contextMenu {
             if track.source == .local {
                 Button {
@@ -414,7 +456,7 @@ struct MusicPageView: View {
             .padding(.horizontal, 20)
             .frame(height: 44)
             .glass(14)
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle())
             Spacer()
             Spacer()
         }
@@ -463,7 +505,7 @@ struct MusicPageView: View {
                 }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white)
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle())
                 .padding(.horizontal, 20)
                 .frame(height: 48)
             } else {
@@ -478,7 +520,7 @@ struct MusicPageView: View {
                                     .font(.system(size: 19, weight: .regular))
                                     .frame(width: 34, height: 40)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(ObeliskButtonStyle())
                             .accessibilityLabel("Восстановить песню")
                         }
                         Button {
@@ -490,7 +532,7 @@ struct MusicPageView: View {
                                 .font(.system(size: 19, weight: .regular))
                                 .frame(width: 34, height: 40)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ObeliskButtonStyle())
                     }
                     Button {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -508,7 +550,7 @@ struct MusicPageView: View {
                             .font(.system(size: 19, weight: .medium))
                             .frame(width: 34, height: 40)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObeliskButtonStyle())
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 20)
@@ -516,13 +558,18 @@ struct MusicPageView: View {
             }
 
             HStack(spacing: 10) {
-                Text(miniTitle)
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { app.setPage(0) }
+                Button {
+                    app.setPage(0)
+                } label: {
+                    Text(miniTitle)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ObeliskButtonStyle(scale: 0.98, opacity: 0.65))
 
                 HStack(spacing: 14) {
                     Button { app.previous() } label: {
@@ -539,7 +586,7 @@ struct MusicPageView: View {
                     }
                 }
                 .foregroundStyle(.white)
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle(scale: 0.86, opacity: 0.7))
             }
             .padding(.horizontal, 18)
             .frame(height: 50)

@@ -190,6 +190,16 @@ final class Library: ObservableObject {
         return playlist
     }
 
+    /// Renames a local playlist (Default included); the Apple Music library is
+    /// not part of `playlists` and cannot be renamed.
+    func renamePlaylist(_ id: UUID, to newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].name = name
+        save()
+    }
+
     func deletePlaylist(_ playlist: Playlist) {
         guard !playlist.isDefault else { return }
         if let tracks = customTracks[playlist.id] {

@@ -42,6 +42,11 @@ final class AppState: ObservableObject {
     @Published var source: TrackSource = .local
     @Published var activeLyrics: LyricsDoc?
     @Published var lyricsOffset: Double = 0
+    @Published var forceLyricsSearch = false
+    /// Genuine romaji lyrics fetched from providers, when available; shown
+    /// instead of our own transliteration.
+    @Published var romajiDoc: LyricsDoc?
+    private var romajiFor: String?
 
     /// Pause when the device volume drops to zero and resume when it is raised.
     @Published var pauseOnZeroVolume: Bool = {
@@ -294,15 +299,16 @@ final class AppState: ObservableObject {
             target = max(0, min(1, value))
         }
         guard page != target else { return }
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
             page = target
         }
     }
 
+    /// Selecting a playlist changes the page behind the drawer but leaves the
+    /// drawer open: it closes only on swipe left or a tap outside.
     func openPlaylist(_ selection: PlaylistSelection) {
         self.selection = selection
         selectedAlbum = nil
-        drawerOpen = false
         setPage(1)
     }
 
@@ -350,21 +356,43 @@ final class AppState: ObservableObject {
                 _ = ArtworkCache.shared.averageColor(for: data)
             }
         }
+        romajiFor = nil
+        romajiDoc = nil
+        if activeLyrics != nil, preferredScript == .romaji {
+            loadRomajiIfNeeded()
+        }
         let identity = track.identity
         Task { [weak self] in
             guard let self else { return }
             let doc = await self.lyrics.resolve(for: track)
             guard self.current?.identity == identity else { return }
             self.activeLyrics = doc
+            if self.preferredScript == .romaji, doc != nil {
+                self.loadRomajiIfNeeded()
+            }
         }
+    }
+
+    var preferredScript: LyricsScript {
+        let raw = UserDefaults.standard.string(forKey: "lyricsScript") ?? ""
+        return LyricsScript(rawValue: raw) ?? .original
     }
 
     func refreshActiveLyrics() {
         guard let current else {
             activeLyrics = nil
+            romajiFor = nil
+            romajiDoc = nil
             return
         }
         activeLyrics = lyrics.doc(for: current)
+        // A newly attached text has a new line layout: drop any fetched
+        // romaji of the previous text and fetch it again in the background.
+        romajiFor = nil
+        romajiDoc = nil
+        if activeLyrics != nil, preferredScript == .romaji {
+            loadRomajiIfNeeded()
+        }
     }
 
     func lyricLineIndex(for doc: LyricsDoc) -> Int {
@@ -377,16 +405,52 @@ final class AppState: ObservableObject {
         return min(doc.lines.count - 1, Int(fraction * Double(doc.lines.count)))
     }
 
-    /// Three lines (previous, current, next) for the player strip.
-    func stripLines() -> (top: String, current: String, bottom: String, hasCurrent: Bool) {
+    /// Three lines (previous, current, next) for the player strip plus the
+    /// current line index (needed to pick the matching fetched romaji line).
+    func stripLines() -> (top: String, current: String, bottom: String, index: Int, hasCurrent: Bool) {
         guard let doc = activeLyrics, !doc.lines.isEmpty else {
-            return ("", "", "", false)
+            return ("", "", "", 0, false)
         }
         let index = max(0, lyricLineIndex(for: doc))
         let top = index - 1 >= 0 ? doc.lines[index - 1].text : ""
         let current = doc.lines[index].text
         let bottom = index + 1 < doc.lines.count ? doc.lines[index + 1].text : ""
-        return (top, current, bottom, true)
+        return (top, current, bottom, index, true)
+    }
+
+    /// Text for a lyric line in the chosen script. For Romaji a genuinely
+    /// fetched romaji document (Genius/…) wins over our transliteration when
+    /// its line layout matches.
+    func displayText(_ raw: String, at index: Int, script: LyricsScript) -> String {
+        if script == .romaji,
+           index >= 0,
+           let romaji = romajiDoc,
+           romaji.lines.indices.contains(index) {
+            return romaji.lines[index].text
+        }
+        return Transliteration.render(raw, as: script)
+    }
+
+    /// Starts fetching romaji lyrics for the current track once.
+    func loadRomajiIfNeeded() {
+        guard let current, let doc = activeLyrics, !doc.lines.isEmpty else {
+            romajiDoc = nil
+            return
+        }
+        guard romajiFor != current.identity else { return }
+        romajiFor = current.identity
+        romajiDoc = nil
+        let identity = current.identity
+        Task { [weak self] in
+            guard let self else { return }
+            let fetched = await self.lyrics.resolveRomaji(for: current)
+            guard self.current?.identity == identity, self.romajiFor == identity else { return }
+            if let fetched, fetched.lines.count == doc.lines.count {
+                self.romajiDoc = fetched
+            } else {
+                self.romajiDoc = nil
+            }
+        }
     }
 
     // MARK: - Presentation helpers
@@ -400,6 +464,16 @@ final class AppState: ObservableObject {
     func openLyrics(for track: Track) {
         showPlayerMenu = false
         lyricsTrack = current ?? track
+        forceLyricsSearch = false
+        showLyrics = true
+    }
+
+    /// Explicit "Найти текст" action: opens the lyrics screen straight on the
+    /// search results, even if a document is already attached.
+    func openLyricsSearch(for track: Track) {
+        showPlayerMenu = false
+        lyricsTrack = current ?? track
+        forceLyricsSearch = true
         showLyrics = true
     }
 }

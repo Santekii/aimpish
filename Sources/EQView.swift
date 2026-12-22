@@ -37,15 +37,23 @@ private struct EQScreen: View {
 
             VStack(spacing: 0) {
                 header
-                preampSection
 
-                EQBandBank(player: player)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .glass(18)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 10)
+                // The whole screen scrolls vertically; the band bank is taller
+                // than one screen viewport so every slider gets precise travel.
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        preampSection
 
-                bottomSection
+                        EQBandBank(player: player)
+                            .frame(height: 480)
+                            .glass(18)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 2)
+
+                        bottomSection
+                    }
+                    .padding(.bottom, 30)
+                }
             }
 
             if showMenu {
@@ -169,7 +177,7 @@ private struct EQScreen: View {
             .frame(height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.98, opacity: 0.62))
         .disabled(!enabled)
     }
 
@@ -266,45 +274,73 @@ private struct EQScreen: View {
 
 // MARK: - 31-band bank
 
-/// Horizontally scrollable strip of 31 vertical 1/3-octave sliders. Vertical
-/// drags edit the band, horizontal drags scroll the strip (the gesture locks
-/// its axis after the first few points so the two never fight).
+/// All 31 one-third-octave bands across the full device width as vertical
+/// sliders. The whole EQ screen scrolls vertically while the bank is taller,
+/// so each band has plenty of travel. Dragging a column edits its gain with
+/// high gesture priority, so the page never steals the drag.
 struct EQBandBank: View {
     @ObservedObject var player: PlayerEngine
+    @State private var activeBand: Int?
 
     private let labels = PlayerEngine.controlLabels
 
+    private var readout: String {
+        if let index = activeBand, labels.indices.contains(index) {
+            let gain = index < player.eqGains.count ? player.eqGains[index] : 0
+            return "\(labels[index]) Гц · \(Self.gainText(gain)) дБ"
+        }
+        return "31 полоса · 1/3 октавы"
+    }
+
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("31 полоса · 1/3 октавы")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color(hex: 0xA8A8A8))
-                Spacer()
+                Text(readout)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(activeBand == nil ? Color(hex: 0xA8A8A8) : Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
                 Text("±15 дБ")
                     .font(.system(size: 10.5).monospacedDigit())
                     .foregroundStyle(Color(hex: 0x8F8F8F))
                 Button("Сброс") {
+                    activeBand = nil
                     player.resetEQ()
                 }
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.pink)
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .buttonStyle(ObeliskButtonStyle(scale: 0.92, opacity: 0.6))
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.top, 10)
+            .padding(.bottom, 6)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .center, spacing: 0) {
+            GeometryReader { geo in
+                let count = max(labels.count, 1)
+                let columnWidth = geo.size.width / CGFloat(count)
+                HStack(spacing: 0) {
                     ForEach(0..<labels.count, id: \.self) { index in
-                        EQBandColumn(player: player, index: index, label: labels[index])
+                        EQBandColumn(
+                            player: player,
+                            index: index,
+                            label: labels[index],
+                            activeBand: $activeBand
+                        )
+                        .frame(width: columnWidth)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 10)
-                .padding(.top, 2)
             }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
         }
+    }
+
+    static func gainText(_ gain: Float) -> String {
+        if abs(gain) < 0.05 { return "0" }
+        return String(format: "%+.1f", gain).replacingOccurrences(of: ".", with: ",")
     }
 }
 
@@ -312,65 +348,65 @@ private struct EQBandColumn: View {
     @ObservedObject var player: PlayerEngine
     let index: Int
     let label: String
-
-    /// 0 = undecided, 1 = vertical (edit gain), 2 = horizontal (scroll strip).
-    @State private var dragMode = 0
+    @Binding var activeBand: Int?
 
     private var gain: Float {
         index < player.eqGains.count ? player.eqGains[index] : 0
     }
+
+    private var isActive: Bool { activeBand == index }
 
     var body: some View {
         let value = min(max(gain, -15), 15)
         let norm = CGFloat((value + 15) / 30)
         let active = abs(value) >= 0.05
 
-        VStack(spacing: 3) {
-            Text(Self.gainText(value))
-                .font(.system(size: 9).monospacedDigit())
-                .foregroundStyle(active ? Theme.pink : Color.white.opacity(0.5))
-                .frame(height: 12)
-
+        VStack(spacing: 2) {
             GeometryReader { geo in
-                let width = geo.size.width
+                let width = max(geo.size.width, 1)
                 let height = max(geo.size.height, 1)
-                let inset: CGFloat = 9
+                let inset: CGFloat = 7
                 let usable = max(height - inset * 2, 1)
                 let centerY = inset + usable / 2
                 let knobY = inset + usable * (1 - norm)
+                let knobSize = min(max(width - 0.5, 8), 11)
+                let railWidth: CGFloat = 3.5
 
                 ZStack {
+                    // Rail
                     Capsule()
                         .fill(Color.white.opacity(0.10))
-                        .frame(width: 5, height: usable)
+                        .frame(width: railWidth, height: usable)
                         .position(x: width / 2, y: centerY)
+                    // 0 dB midpoint
                     Rectangle()
-                        .fill(Color.white.opacity(0.16))
-                        .frame(width: width - 10, height: 1)
+                        .fill(Color.white.opacity(0.22))
+                        .frame(width: max(width - 3, 4), height: 1)
                         .position(x: width / 2, y: centerY)
+                    // Value fill from the midpoint
                     Capsule()
-                        .fill(Theme.pink.opacity(0.72))
-                        .frame(width: 5, height: max(0, abs(centerY - knobY)))
+                        .fill(Theme.pink.opacity(isActive ? 0.95 : 0.72))
+                        .frame(width: railWidth, height: max(1, abs(centerY - knobY)))
                         .position(x: width / 2, y: (centerY + knobY) / 2)
+                    // Knob
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 14, height: 14)
+                        .frame(width: knobSize, height: knobSize)
                         .overlay(
-                            Circle().strokeBorder(Theme.pink.opacity(0.9), lineWidth: 2)
+                            Circle().strokeBorder(
+                                Theme.pink.opacity(isActive ? 1 : 0.9),
+                                lineWidth: isActive ? 2.5 : 1.8
+                            )
                         )
-                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1)
                         .position(x: width / 2, y: knobY)
                 }
+                .frame(width: width, height: height)
                 .contentShape(Rectangle())
-                .simultaneousGesture(
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
-                            let t = drag.translation
-                            if dragMode == 0 {
-                                guard abs(t.width) >= 3 || abs(t.height) >= 3 else { return }
-                                dragMode = abs(t.height) >= abs(t.width) ? 1 : 2
-                            }
-                            guard dragMode == 1 else { return }
+                            if activeBand != index { activeBand = index }
                             let y = min(max(drag.location.y, inset), inset + usable)
                             let n = 1 - (y - inset) / usable
                             let snapped = (((Float(n) * 30 - 15) * 10).rounded()) / 10
@@ -378,21 +414,23 @@ private struct EQBandColumn: View {
                                 player.setGain(snapped, at: index)
                             }
                         }
-                        .onEnded { _ in dragMode = 0 }
                 )
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Text(label)
-                .font(.system(size: 9).monospacedDigit())
-                .foregroundStyle(Color(hex: 0xB8B8B8))
-                .frame(height: 12)
+            // Staggered two-row frequency labels so 5-character labels never
+            // collide even at ~11 pt column widths.
+            ZStack(alignment: .top) {
+                Text(label)
+                    .font(.system(size: 6.5).monospacedDigit())
+                    .foregroundStyle(active || isActive ? Theme.pink : Color(hex: 0xB8B8B8))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .offset(y: index % 2 == 0 ? 0 : 9)
+            }
+            .frame(height: 20, alignment: .top)
+            .allowsHitTesting(false)
         }
-        .frame(width: 38)
-    }
-
-    private static func gainText(_ gain: Float) -> String {
-        if abs(gain) < 0.05 { return "0" }
-        return String(format: "%+.1f", gain).replacingOccurrences(of: ".", with: ",")
     }
 }
 
@@ -472,6 +510,6 @@ struct EQPresetPicker: View {
             .glass(14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle(scale: 0.98, opacity: 0.65))
     }
 }

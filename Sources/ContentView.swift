@@ -24,7 +24,8 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+            // No .clipped(): it clipped full-bleed backdrops and bottom glass
+            // panels to the safe area, leaving black bars at the screen edges.
 
             if app.drawerOpen {
                 DrawerView()
@@ -42,6 +43,9 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // Every plain button in the app uses instant touch-down feedback;
+        // specific controls above override this with their own scale/opacity.
+        .buttonStyle(ObeliskButtonStyle())
         .environmentObject(app)
         .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $app.showEQ) {
@@ -69,10 +73,14 @@ struct ContentView: View {
         }
     }
 
+    /// Lightweight directional transition: a short slide + fade instead of a
+    /// full-screen `.move(edge:)` that dragged the heavy backdrop across the
+    /// whole display and stuttered. Short travel + spring reads smoother.
     private func pageTransition(edge: Edge) -> AnyTransition {
-        .asymmetric(
-            insertion: .move(edge: edge).combined(with: .opacity),
-            removal: .move(edge: edge).combined(with: .opacity)
+        let dx: CGFloat = edge == .leading ? -34 : 34
+        return .asymmetric(
+            insertion: .offset(x: dx).combined(with: .opacity),
+            removal: .offset(x: -dx * 0.7).combined(with: .opacity)
         )
     }
 }

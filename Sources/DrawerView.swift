@@ -16,6 +16,9 @@ struct DrawerView: View {
     }
 
     @State private var confirmAction: ConfirmAction?
+    @State private var renameTarget: Playlist?
+    @State private var renameText = ""
+    @State private var showRename = false
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -36,6 +39,20 @@ struct DrawerView: View {
                         }
                     }
                 }
+                .alert("Переименовать плейлист", isPresented: $showRename) {
+                    TextField("Название", text: $renameText)
+                    Button("Сохранить") {
+                        if let playlist = renameTarget {
+                            app.library.renamePlaylist(playlist.id, to: renameText)
+                        }
+                        renameTarget = nil
+                        renameText = ""
+                    }
+                    Button("Отмена", role: .cancel) {
+                        renameTarget = nil
+                        renameText = ""
+                    }
+                }
             }
             .frame(width: 296)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -45,6 +62,13 @@ struct DrawerView: View {
             }
             .shadow(color: .black.opacity(0.45), radius: 24, x: 10)
             .transition(.move(edge: .leading))
+            // Swipe left closes the drawer; it never closes on its own.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 22)
+                    .onEnded { value in
+                        if value.translation.width < -46 { close() }
+                    }
+            )
             .alert(item: $confirmAction) { action in
                 switch action {
                 case .clearDefault:
@@ -84,7 +108,7 @@ struct DrawerView: View {
                     .frame(width: 40, height: 40)
                     .glassCircle()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle())
 
             HStack {
                 Spacer()
@@ -122,7 +146,13 @@ struct DrawerView: View {
             deletable: true,
             active: app.selection == .local(Library.defaultPlaylistID),
             onSelect: { choose(.local(Library.defaultPlaylistID)) },
-            onDelete: { confirmAction = .clearDefault }
+            onDelete: { confirmAction = .clearDefault },
+            onRename: {
+                guard let playlist = app.library.playlist(Library.defaultPlaylistID) else { return }
+                renameTarget = playlist
+                renameText = playlist.name
+                showRename = true
+            }
         )
     }
 
@@ -133,7 +163,12 @@ struct DrawerView: View {
             deletable: true,
             active: app.selection == .local(playlist.id),
             onSelect: { choose(.local(playlist.id)) },
-            onDelete: { confirmAction = .delete(playlist) }
+            onDelete: { confirmAction = .delete(playlist) },
+            onRename: {
+                renameTarget = playlist
+                renameText = playlist.name
+                showRename = true
+            }
         )
     }
 
@@ -143,7 +178,8 @@ struct DrawerView: View {
         deletable: Bool,
         active: Bool,
         onSelect: @escaping () -> Void,
-        onDelete: (() -> Void)?
+        onDelete: (() -> Void)?,
+        onRename: (() -> Void)? = nil
     ) -> some View {
         HStack(spacing: 0) {
             // Selection is its own Button so the nested delete control never
@@ -168,7 +204,23 @@ struct DrawerView: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle(scale: 0.99, opacity: 0.7))
+            .contextMenu {
+                if let onRename {
+                    Button {
+                        onRename()
+                    } label: {
+                        Label("Переименовать", systemImage: "pencil")
+                    }
+                }
+                if let onDelete {
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Удалить", systemImage: "trash")
+                    }
+                }
+            }
 
             if deletable, let onDelete {
                 Button(action: onDelete) {
@@ -178,7 +230,7 @@ struct DrawerView: View {
                         .frame(width: 44, height: 62)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObeliskButtonStyle(scale: 0.85, opacity: 0.6))
                 .padding(.trailing, 6)
             } else {
                 Spacer().frame(width: 12)

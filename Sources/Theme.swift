@@ -145,7 +145,7 @@ extension View {
     }
 
     @ViewBuilder
-    func glassCircle(interactive: Bool = true) -> some View {
+    func glassCircle(interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             self
@@ -206,6 +206,20 @@ struct GlassGroup<Content: View>: View {
     }
 }
 
+/// Instant feedback button style: reacts on touch-down and never waits for a
+/// long press, unlike the interactive glass press effect.
+struct ObeliskButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+    var opacity: Double = 0.78
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? opacity : 1)
+            .animation(.easeOut(duration: 0.07), value: configuration.isPressed)
+    }
+}
+
 struct GlassIconButton: View {
     let symbol: String
     var size: CGFloat = 38
@@ -219,8 +233,9 @@ struct GlassIconButton: View {
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
                 .glassCircle()
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObeliskButtonStyle())
     }
 }
 
@@ -376,6 +391,54 @@ struct CoverSheen: View {
 }
 
 // MARK: - Cover art
+
+/// Aspect-fit artwork inside a fixed box: never crops and never stretches,
+/// and never changes the size of the surrounding layout.
+struct FittedCover: View {
+    var data: Data?
+    var seed: String
+    var radius: CGFloat = 26
+
+    static func fit(_ image: CGSize, in box: CGSize) -> CGSize {
+        guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else {
+            return .zero
+        }
+        let scale = min(box.width / image.width, box.height / image.height)
+        return CGSize(width: image.width * scale, height: image.height * scale)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let box = geo.size
+            ZStack {
+                if let data, let image = ArtworkCache.shared.image(for: data) {
+                    let size = Self.fit(image.size, in: box)
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: max(1, size.width), height: max(1, size.height))
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(CoverSheen(radius: radius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
+                } else {
+                    FallbackCover(seed: seed)
+                        .frame(width: min(box.width, box.height), height: min(box.width, box.height))
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(CoverSheen(radius: radius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                        )
+                }
+            }
+            .frame(width: box.width, height: box.height)
+        }
+    }
+}
 
 struct CoverArt: View {
     var data: Data?

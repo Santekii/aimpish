@@ -158,7 +158,7 @@ struct TagEditorView: View {
                     }
                     .shadow(color: .black.opacity(0.4), radius: 12, y: 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle())
             .disabled(!editing || !canEdit)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -312,7 +312,7 @@ struct TagEditorView: View {
                     .frame(width: 46, height: 40)
                     .glass(14)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ObeliskButtonStyle())
         }
         .padding(.horizontal, 16)
         .frame(height: 58)
@@ -380,7 +380,7 @@ struct TagEditorView: View {
                             .frame(height: 49)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObeliskButtonStyle())
 
                     Rectangle()
                         .fill(Color.white.opacity(0.18))
@@ -397,7 +397,7 @@ struct TagEditorView: View {
                             .frame(height: 49)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObeliskButtonStyle())
                 }
             }
             .frame(width: 274)

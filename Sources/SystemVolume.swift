@@ -20,6 +20,7 @@ final class SystemVolumeController: NSObject {
 
     private(set) var value: Float = 0.5
     private var observer: NSKeyValueObservation?
+    private var pollTimer: Timer?
 
     private var slider: UISlider? {
         if let direct = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
@@ -52,6 +53,18 @@ final class SystemVolumeController: NSObject {
                 self?.update(next)
             }
         }
+
+        // KVO on outputVolume only fires reliably while our own audio session
+        // is active, so hardware volume buttons were missed while another app
+        // (Apple Music) owned playback. A light main-runloop poll catches every
+        // change regardless of who changed the volume.
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.update(AVAudioSession.sharedInstance().outputVolume)
+        }
+        timer.tolerance = 0.08
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     private func update(_ next: Float) {
