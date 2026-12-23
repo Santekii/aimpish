@@ -2,10 +2,13 @@ import SwiftUI
 
 struct AlbumsPageView: View {
     @EnvironmentObject private var app: AppState
+    /// Observes the album cache directly: rebuilding albums (e.g. when the
+    /// Apple Music library finishes loading) only updates this page.
+    @ObservedObject var store: AlbumStore
     @State private var query = ""
 
     private var albums: [Album] {
-        let all = app.allAlbums
+        let all = store.all
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return all }
         return all.filter {
@@ -92,7 +95,7 @@ struct AlbumsPageView: View {
                 Text("Альбомы")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.pink)
-                Text("\(app.allAlbums.count) альбомов")
+                Text("\(store.all.count) альбомов")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(hex: 0xC9C9C9))
             }

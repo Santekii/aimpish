@@ -81,6 +81,48 @@ private struct LyricsStripBody: View {
     }
 }
 
+/// Play/pause button that observes Apple Music directly. While the Apple
+/// Music library is still loading and there is nothing loaded to play yet, a
+/// spinner replaces the Play icon, so the button never looks dead/frozen.
+struct TransportPlayButton: View {
+    @EnvironmentObject private var app: AppState
+    @ObservedObject var apple: AppleMusicService
+    var iconSize: CGFloat = 32
+    var width: CGFloat = 62
+    var height: CGFloat = 56
+
+    /// Only the Apple Music source is blocked by its own loading: local
+    /// playback stays usable immediately while the Apple library loads in the
+    /// background.
+    private var loading: Bool {
+        apple.loading && app.source == .appleMusic && apple.nowPlaying == nil
+    }
+
+    var body: some View {
+        Button {
+            guard !loading else { return }
+            app.togglePlayPause()
+        } label: {
+            ZStack {
+                if loading {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(min(1.2, max(0.8, iconSize / 24)))
+                } else {
+                    Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: iconSize, weight: .medium))
+                }
+            }
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ObeliskButtonStyle(scale: 0.88, opacity: 0.7))
+        .disabled(loading)
+        .accessibilityLabel(loading ? "Загрузка Apple Music" : (app.isPlaying ? "Пауза" : "Воспроизвести"))
+    }
+}
+
 /// Time labels + waveform live in their own clock-observing view.
 struct PlayerProgressView: View {
     @EnvironmentObject private var app: AppState

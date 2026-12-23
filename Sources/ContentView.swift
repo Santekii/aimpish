@@ -46,7 +46,7 @@ struct ContentView: View {
                             if app.selectedAlbum != nil {
                                 MusicPageView()
                             } else {
-                                AlbumsPageView()
+                                AlbumsPageView(store: app.albums)
                             }
                         }
                         .frame(width: width, height: geo.size.height)

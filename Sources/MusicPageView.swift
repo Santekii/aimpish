@@ -37,7 +37,11 @@ struct MusicPageView: View {
     }
 
     private var tracks: [Track] {
-        var list = app.playlistTracks
+        processed(app.playlistTracks)
+    }
+
+    private func processed(_ input: [Track]) -> [Track] {
+        var list = input
         if searchOpen, !query.trimmingCharacters(in: .whitespaces).isEmpty {
             let q = query.trimmingCharacters(in: .whitespaces)
             list = list.filter {
@@ -121,17 +125,14 @@ struct MusicPageView: View {
         }
         .alert("Удалить выбранные треки?", isPresented: $confirmDelete) {
             Button("Удалить", role: .destructive) {
-                for id in selected {
-                    if let track = app.playlistTracks.first(where: { $0.id == id }), track.source == .local {
-                        app.library.remove(track)
-                    }
-                }
+                let ids = selected
                 selected.removeAll()
                 selectionMode = false
+                app.deleteTracks(ids)
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Файлы будут удалены с устройства.")
+            Text("Треки исчезнут из плеера. Файлы не стираются: они будут перемещены в папку «Корзина» рядом с музыкой.")
         }
         .onChange(of: app.playlistTracks.map(\.id)) { ids in
             if selectionMode {
@@ -154,7 +155,7 @@ struct MusicPageView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.pink)
                     .lineLimit(1)
-                Text(stats)
+                statsText
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(Color(hex: 0xC9C9C9))
                     .lineLimit(1)
@@ -194,6 +195,15 @@ struct MusicPageView: View {
 
     private var title: String {
         app.playlistTitle
+    }
+
+    @ViewBuilder
+    private var statsText: some View {
+        if isApple, app.selectedAlbum == nil {
+            AppleStatsView(apple: app.apple)
+        } else {
+            Text(stats)
+        }
     }
 
     private var stats: String {
@@ -313,23 +323,40 @@ struct MusicPageView: View {
 
     @ViewBuilder
     private var content: some View {
-        if isApple, !app.apple.authorized {
-            permissionState
+        if isApple, app.selectedAlbum == nil {
+            // The Apple Music list observes the service itself. Publishing the
+            // service's state/loading never invalidates AppState or the other
+            // pages, so the UI stays responsive while the library loads.
+            AppleTracksObserver(apple: app.apple) { loading, authorized, appleTracks in
+                if !authorized {
+                    permissionState
+                } else if appleTracks.isEmpty, loading {
+                    loadingState
+                } else if appleTracks.isEmpty {
+                    emptyState
+                } else {
+                    trackList(processed(appleTracks))
+                }
+            }
         } else if tracks.isEmpty {
             emptyState
         } else {
-            ScrollView(showsIndicators: false) {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                        trackRow(index: index, track: track)
-                    }
-                }
-                .padding(.bottom, 186)
-            }
+            trackList(tracks)
         }
     }
 
-    private func trackRow(index: Int, track: Track) -> some View {
+    private func trackList(_ list: [Track]) -> some View {
+        ScrollView(showsIndicators: false) {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, track in
+                    trackRow(index: index, track: track, queue: list)
+                }
+            }
+            .padding(.bottom, 186)
+        }
+    }
+
+    private func trackRow(index: Int, track: Track, queue: [Track]) -> some View {
         let playing = app.current?.id == track.id
         return HStack(spacing: 8) {
                 if selectionMode {
@@ -395,7 +422,7 @@ struct MusicPageView: View {
                         else { selected.insert(track.id) }
                     }
                 } else {
-                    app.play(track, queue: tracks)
+                    app.play(track, queue: queue)
                 }
             })
             .contextMenu {
@@ -438,6 +465,27 @@ struct MusicPageView: View {
             .frame(height: 44)
             .glass(14)
             .buttonStyle(ObeliskButtonStyle())
+            Spacer()
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(Theme.pink)
+                .scaleEffect(1.3)
+            Text("Загружаю медиатеку Apple Music…")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+            Text("Список треков появится здесь, как только библиотека загрузится. Остальные экраны работают как обычно.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(hex: 0x9A9A9A))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 30)
             Spacer()
             Spacer()
         }
@@ -556,14 +604,13 @@ struct MusicPageView: View {
                     Button { app.previous() } label: {
                         Image(systemName: "backward.end")
                             .font(.system(size: 18, weight: .medium))
+                            .frame(width: 34, height: 44)
                     }
-                    Button { app.togglePlayPause() } label: {
-                        Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 22, weight: .medium))
-                    }
+                    TransportPlayButton(apple: app.apple, iconSize: 22, width: 34, height: 44)
                     Button { app.next() } label: {
                         Image(systemName: "forward.end")
                             .font(.system(size: 18, weight: .medium))
+                            .frame(width: 34, height: 44)
                     }
                 }
                 .foregroundStyle(.white)
@@ -654,10 +701,38 @@ struct MusicPageView: View {
     }
 }
 
+/// Observes the Apple Music service so only this list (and its stats) updates
+/// when the library finishes loading or starts loading.
+private struct AppleTracksObserver<Content: View>: View {
+    @ObservedObject var apple: AppleMusicService
+    @ViewBuilder let content: (_ loading: Bool, _ authorized: Bool, _ tracks: [Track]) -> Content
+
+    var body: some View {
+        content(apple.loading, apple.authorized, apple.tracks)
+    }
+}
+
+private struct AppleStatsView: View {
+    @ObservedObject var apple: AppleMusicService
+
+    var body: some View {
+        let tracks = apple.tracks
+        let duration = tracks.reduce(0) { $0 + $1.duration }
+        let size = tracks.reduce(Int64(0)) { $0 + $1.fileSize }
+        if size > 0 {
+            Text("\(tracks.count) / \(duration.longClock) / \(byteString(size))")
+        } else {
+            Text("\(tracks.count) / \(duration.longClock)")
+        }
+    }
+}
+
 /// Row tap handling that never fires while the finger is scrolling or
-/// swiping. The gesture is simultaneous with the ScrollView and the pager, so
-/// a vertical scroll scrolls and a horizontal page swipe pages without also
-/// opening a song; only a short, almost motionless tap triggers the action.
+/// swiping. The drag is tracked in **global** screen coordinates: while a page
+/// swipe slides the whole row along under the finger, a local-space translation
+/// shrinks back towards zero (the row follows the touch), which made a swipe
+/// look like a tap. Global translation stays equal to the real finger travel,
+/// so a scroll or page drag fails the tap check instead of also playing.
 private struct TrackRowTapModifier: ViewModifier {
     let action: () -> Void
     @GestureState private var pressed = false
@@ -666,9 +741,8 @@ private struct TrackRowTapModifier: ViewModifier {
         content
             .scaleEffect(pressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.08), value: pressed)
-            .contentShape(Rectangle())
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($pressed) { value, state, _ in
                         let dx = abs(value.translation.width)
                         let dy = abs(value.translation.height)
@@ -677,7 +751,7 @@ private struct TrackRowTapModifier: ViewModifier {
                     .onEnded { value in
                         let dx = abs(value.translation.width)
                         let dy = abs(value.translation.height)
-                        guard dx < 10, dy < 10 else { return }
+                        guard dx < 8, dy < 8 else { return }
                         action()
                     }
             )

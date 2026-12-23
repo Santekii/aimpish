@@ -237,32 +237,71 @@ final class LyricsStore: ObservableObject {
     private var romajiParsed: [String: LyricsDoc] = [:]
     private var romajiInFlight: Set<String> = []
 
-    /// Looks for an already romanised lyrics text (Genius/LRCLIB "romaji" /
-    /// "romanized" pages) instead of transliterating kana ourselves.
+    /// Looks for an already romanised lyrics text (Genius "romanized" /
+    /// "romaji" pages) instead of transliterating kana ourselves.
     func resolveRomaji(for track: Track) async -> LyricsDoc? {
         let key = track.identity
         if let cached = romajiParsed[key] { return cached }
         guard romajiInFlight.insert(key).inserted else { return nil }
         defer { romajiInFlight.remove(key) }
 
-        let title = track.title
-        let artist = track.artist
-        let queries = [
-            "\(artist) \(title) romaji",
-            "\(title) romaji lyrics",
-            "\(title) romanized"
-        ]
-        var candidates: [LyricsCandidate] = []
+        let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+
+        // Genius indexes romanised pages under the English word "romanized"
+        // (e.g. "椎名もた (siinamota) - 少女A (Young Girl A) (Romanized)");
+        // "romaji" itself usually returns nothing or unrelated hits.
+        var queries: [String] = []
+        if !artist.isEmpty { queries.append("\(artist) \(title) romanized") }
+        queries.append("\(title) romanized")
+        if !artist.isEmpty { queries.append("\(artist) \(title) romaji") }
+        queries.append("\(title) romaji")
+
+        var found: [LyricsCandidate] = []
+        var seen = Set<String>()
         for query in queries {
-            candidates.append(contentsOf: await searchGenius(query: query, track: track))
-            if candidates.contains(where: Self.isRomajiCandidate) { break }
+            let hits = await searchGenius(query: query, track: track)
+            for hit in hits {
+                let id = hit.remoteURL?.absoluteString ?? hit.title
+                if seen.insert(id).inserted { found.append(hit) }
+            }
+            if found.contains(where: Self.isRomajiCandidate) { break }
+        }
+        guard !found.isEmpty else { return nil }
+
+        let titleKey = Self.fold(title)
+        let artistKey = Self.fold(artist)
+        let words = titleKey
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" })
+            .map(String.init)
+            .filter { $0.count >= 3 }
+
+        func score(_ candidate: LyricsCandidate) -> Int {
+            let cTitle = Self.fold(candidate.title)
+            let cArtist = Self.fold(candidate.artist)
+            var value = 0
+            if Self.isRomajiCandidate(candidate) { value += 100 }
+            if cTitle.contains(titleKey) { value += 60 }
+            if !artistKey.isEmpty, cTitle.contains(artistKey) || cArtist.contains(artistKey) {
+                value += 40
+            }
+            if !words.isEmpty {
+                let hits = words.filter { cTitle.contains($0) }.count
+                value += Int((Double(hits) / Double(words.count) * 36).rounded())
+            }
+            return value
         }
 
-        // Romaji only comes from Genius ready-made pages; we never
-        // transliterate kana ourselves.
+        let ranked = found.enumerated()
+            .map { (candidate: $0.element, score: score($0.element), order: $0.offset) }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            .map { $0.candidate }
 
-        let ordered = candidates.filter(Self.isRomajiCandidate) + candidates.filter { !Self.isRomajiCandidate($0) }
-        for candidate in ordered.prefix(6) {
+        for candidate in ranked.prefix(8) {
+            let flagged = Self.isRomajiCandidate(candidate)
+            let titleMatch = Self.fold(candidate.title).contains(titleKey)
+            guard flagged || titleMatch else { continue }
             let raw: String?
             if let plain = candidate.plain, !plain.isEmpty {
                 raw = plain
@@ -277,7 +316,9 @@ final class LyricsStore: ObservableObject {
             }
             guard let raw, !raw.isEmpty else { continue }
             let doc = LyricsParser.parse(raw, source: candidate.source.uppercased() + " ROMAJI")
-            guard Self.looksRomanised(doc) || Self.isRomajiCandidate(candidate) else { continue }
+            // Only accept text that really is Latin-script lyrics; kana/kanji
+            // originals or wrong songs are rejected.
+            guard Self.looksRomanised(doc) else { continue }
             romajiParsed[key] = doc
             return doc
         }
@@ -290,6 +331,13 @@ final class LyricsStore: ObservableObject {
             || title.contains("romanized")
             || title.contains("romanised")
             || title.contains("romanization")
+            || title.contains("ромадзи")
+            || title.contains("ромаджи")
+    }
+
+    private static func fold(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// True when the text is mostly Latin letters (already romanised rather
@@ -531,12 +579,19 @@ final class LyricsStore: ObservableObject {
         var candidates: [LyricsCandidate] = []
         var seen = Set<String>()
         for section in sections {
-            guard (section["type"] as? String) == "song" else { continue }
+            // Genius puts the best match in a `top_hit` section and repeats it
+            // in `song`; both contain the romanised/lyrics pages. Other
+            // sections (lyric snippets, videos, artists) are not full songs.
+            let type = section["type"] as? String
+            guard type == "song" || type == "top_hit" else { continue }
             let hits = section["hits"] as? [[String: Any]] ?? []
             for hit in hits {
                 guard let result = hit["result"] as? [String: Any],
+                      (result["_type"] as? String) == "song",
                       let title = result["title"] as? String,
+                      title.lowercased() != "deleted",
                       let pageURL = result["url"] as? String,
+                      pageURL.contains("genius.com"),
                       let url = URL(string: pageURL),
                       seen.insert(pageURL).inserted else { continue }
                 let artist = (result["primary_artist"] as? [String: Any])?["name"] as? String ?? ""
@@ -552,7 +607,7 @@ final class LyricsStore: ObservableObject {
                         remoteURL: url
                     )
                 )
-                if candidates.count >= 6 { return candidates }
+                if candidates.count >= 8 { return candidates }
             }
         }
         return candidates
@@ -596,9 +651,53 @@ final class LyricsStore: ObservableObject {
         }
 
         guard !containers.isEmpty else { return nil }
-        let cleaned = containers.map { cleanHTML($0) }.joined(separator: "\n\n")
+        let cleaned = containers.map { cleanHTML(stripExcluded($0)) }.joined(separator: "\n\n")
         let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Genius prepends contributor headers / "Translations" menus inside the
+    /// lyrics container marked as excluded from selection. Drop those blocks
+    /// so the first lyric line is real text.
+    nonisolated private static func stripExcluded(_ body: String) -> String {
+        let ns = body as NSString
+        guard let openRegex = try? NSRegularExpression(
+            pattern: "<div[^>]*data-exclude-from-selection=\"true\"[^>]*>",
+            options: []
+        ), let tagRegex = try? NSRegularExpression(pattern: "<div\\b|</div>", options: []) else {
+            return body
+        }
+        var result = ""
+        var searchStart = 0
+        while searchStart < ns.length {
+            let range = NSRange(location: searchStart, length: ns.length - searchStart)
+            guard let open = openRegex.firstMatch(in: body, options: [], range: range) else { break }
+            if open.range.location > searchStart {
+                result += ns.substring(with: NSRange(
+                    location: searchStart,
+                    length: open.range.location - searchStart
+                ))
+            }
+            var depth = 1
+            var cursor = open.range.upperBound
+            var closeEnd = ns.length
+            while cursor < ns.length {
+                let tagRange = NSRange(location: cursor, length: ns.length - cursor)
+                guard let tag = tagRegex.firstMatch(in: body, options: [], range: tagRange) else { break }
+                let token = ns.substring(with: tag.range)
+                if token == "<div" { depth += 1 } else { depth -= 1 }
+                cursor = tag.range.upperBound
+                if depth == 0 {
+                    closeEnd = cursor
+                    break
+                }
+            }
+            searchStart = closeEnd
+        }
+        if searchStart < ns.length {
+            result += ns.substring(with: NSRange(location: searchStart, length: ns.length - searchStart))
+        }
+        return result
     }
 
     nonisolated private static func cleanHTML(_ html: String) -> String {

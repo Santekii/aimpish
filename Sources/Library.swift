@@ -14,10 +14,25 @@ final class Library: ObservableObject {
     @Published private(set) var customTracks: [UUID: [Track]] = [:]
 
     private let documents: URL
-    private let musicDir: URL
+    private let defaultMusicDir: URL
     private let playlistsDir: URL
     private let indexURL: URL
     private let saveQueue = DispatchQueue(label: "com.aimpish.library.save", qos: .utility)
+    private static let bookmarkKey = "obelisk.musicFolderBookmark"
+
+    /// Folder the Default playlist lives in. It is either the app's own
+    /// `Documents/Music` (visible in Files) or a folder the user picked in the
+    /// Files app, so the app edits those original files directly.
+    private(set) var customMusicDir: URL?
+    private var customMusicAccess = false
+    /// True when a saved folder bookmark exists but the folder cannot be
+    /// reached right now (e.g. an iCloud Drive folder before download). The
+    /// library must then keep its saved entries instead of dropping them as
+    /// "missing files" until the folder is available again.
+    private var folderUnavailable = false
+    var musicDir: URL { customMusicDir ?? defaultMusicDir }
+    var usesCustomMusicFolder: Bool { customMusicDir != nil }
+    var musicFolderPath: String { musicDir.path }
 
     private struct Index: Codable {
         var defaultTracks: [Track]
@@ -27,12 +42,13 @@ final class Library: ObservableObject {
 
     init() {
         documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        musicDir = documents.appendingPathComponent("Music", isDirectory: true)
+        defaultMusicDir = documents.appendingPathComponent("Music", isDirectory: true)
         playlistsDir = documents.appendingPathComponent("Playlists", isDirectory: true)
         indexURL = documents.appendingPathComponent("library.json")
 
-        try? FileManager.default.createDirectory(at: musicDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: defaultMusicDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: playlistsDir, withIntermediateDirectories: true)
+        restoreMusicFolderBookmark()
 
         load()
         if playlists.isEmpty {
@@ -41,7 +57,7 @@ final class Library: ObservableObject {
         // Persist the slim (no artwork) index right away so a legacy bloated
         // library.json is replaced on first launch after the update.
         save()
-        rescan()
+        if !folderUnavailable { rescan() }
     }
 
     // MARK: - Access
@@ -147,46 +163,114 @@ final class Library: ObservableObject {
 
     // MARK: - Mutations
 
+    /// Legacy single-track removal. The file is moved to "Корзина" instead of
+    /// being erased, and the track is removed from every playlist.
     func remove(_ track: Track, from playlistID: UUID) {
-        if let url = track.url {
-            try? FileManager.default.removeItem(at: url)
-        }
-        if playlistID == Self.defaultPlaylistID {
-            defaultTracks.removeAll { $0.id == track.id }
-        } else {
-            customTracks[playlistID]?.removeAll { $0.id == track.id }
-        }
-        save()
+        _ = remove(ids: [track.id])
     }
 
     func remove(_ track: Track) {
-        if let url = track.url {
-            try? FileManager.default.removeItem(at: url)
-        }
-        if defaultTracks.contains(where: { $0.id == track.id }) {
-            defaultTracks.removeAll { $0.id == track.id }
-        }
-        for key in Array(customTracks.keys) {
-            customTracks[key]?.removeAll { $0.id == track.id }
-        }
-        save()
+        _ = remove(ids: [track.id])
     }
 
     func clear(_ playlistID: UUID) {
-        for track in tracks(for: playlistID) {
-            if let url = track.url {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        if playlistID == Self.defaultPlaylistID {
-            defaultTracks = []
-        } else {
-            customTracks[playlistID] = []
-        }
-        save()
+        let ids = Set(tracks(for: playlistID).map { $0.id })
+        _ = remove(ids: ids)
     }
 
+    /// Removes local tracks from the library without erasing their audio files:
+    /// each file is moved into the "Корзина" folder next to the default Music
+    /// folder, where it stays available in the Files app. Returns the removed
+    /// entries (with their new URLs).
+    @discardableResult
+    func remove(ids: Set<UUID>) -> [Track] {
+        guard !ids.isEmpty else { return [] }
+        let fm = FileManager.default
+        let trash = defaultMusicDir.appendingPathComponent("Корзина", isDirectory: true)
+        try? fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        var removed: [Track] = []
+        var seen = Set<UUID>()
+        for var track in allLocalTracks where ids.contains(track.id) {
+            guard seen.insert(track.id).inserted else { continue }
+            if let url = track.url, fm.fileExists(atPath: url.path) {
+                let destination = Self.uniqueDestination(for: url.lastPathComponent, in: trash)
+                do {
+                    try fm.moveItem(at: url, to: destination)
+                    track.url = destination
+                } catch {
+                    // Could not move the file: keep it where it is, never erase.
+                }
+            }
+            removed.append(track)
+        }
+        guard !removed.isEmpty else { return [] }
+        let gone = Set(removed.map { $0.id })
+        defaultTracks.removeAll { gone.contains($0.id) }
+        for key in Array(customTracks.keys) {
+            customTracks[key]?.removeAll { gone.contains($0.id) }
+        }
+        save()
+        return removed
+    }
+
+    // MARK: - Tag saving (verified rewrite of the original file)
+
+    /// Rewrites the tags inside the original file, then reads the file back
+    /// through AVFoundation to verify it is still valid and to refresh size,
+    /// duration, bitrate and artwork. The library entry is only changed when
+    /// the whole round trip succeeded, so the app never shows tags that are
+    /// not really in the file.
+    func saveTags(_ draft: Track) async -> Result<Track, TagWriteError> {
+        guard draft.source == .local, let url = draft.url else {
+            return .failure(.fileUnavailable)
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return .failure(.fileUnavailable)
+        }
+        do {
+            // Large files are rewritten off the main thread so the editor
+            // stays responsive while the original is replaced.
+            try await Task.detached(priority: .userInitiated) {
+                () async throws -> Void in
+                try await TagWriter.write(draft, to: url)
+            }.value
+        } catch let error as TagWriteError {
+            return .failure(error)
+        } catch {
+            return .failure(.writeFailed(error.localizedDescription))
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return .failure(.verificationFailed)
+        }
+        let fresh = await Task.detached(priority: .userInitiated) {
+            Self.makeTrack(for: url)
+        }.value
+        // A file whose audio can no longer be read after the rewrite is
+        // treated as a failed save and nothing is committed.
+        guard fresh.fileSize > 0, fresh.duration > 0 else {
+            return .failure(.verificationFailed)
+        }
+        var saved = draft
+        saved.url = url
+        saved.duration = fresh.duration
+        saved.format = fresh.format.isEmpty ? draft.format : fresh.format
+        saved.sampleRate = fresh.sampleRate
+        saved.bitrate = fresh.bitrate
+        saved.channels = fresh.channels
+        saved.fileSize = fresh.fileSize
+        if let art = fresh.artworkData, !art.isEmpty {
+            saved.artworkData = art
+        }
+        commit(saved)
+        return .success(saved)
+    }
+
+    /// Updates the stored entry without touching the audio file.
     func updateTrack(_ updated: Track) {
+        commit(updated)
+    }
+
+    private func commit(_ updated: Track) {
         Self.storeCover(updated.artworkData, for: updated.id)
         for index in defaultTracks.indices where defaultTracks[index].id == updated.id {
             defaultTracks[index] = updated
@@ -200,20 +284,160 @@ final class Library: ObservableObject {
         }
         deduplicateTracks()
         save()
+    }
 
-        guard updated.source == .local, let url = updated.url else { return }
-        let ext = url.pathExtension.lowercased()
-        if ext == "mp3" {
-            Task.detached(priority: .utility) {
-                TagWriter.write(updated, to: url)
-            }
-        } else if ext == "m4a" || ext == "m4b" {
-            // Rewrite the container in place through a temp file and replace
-            // the original. No new library entry is ever created by tag edits.
-            Task.detached(priority: .utility) {
-                await TagWriter.exportMP4(updated, from: url)
-            }
+    // MARK: - Music folder (Files app)
+
+    /// Restores the user-picked "Music" folder bookmark (if any) before the
+    /// library index is loaded, so external files resolve on launch.
+    private func restoreMusicFolderBookmark() {
+        guard let data = UserDefaults.standard.data(forKey: Self.bookmarkKey) else { return }
+        var stale = false
+        guard let resolved = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else {
+            // Keep the bookmark: the folder may become reachable later. Until
+            // then entries are preserved instead of being dropped as missing.
+            folderUnavailable = true
+            return
         }
+        let target = resolved.standardizedFileURL
+        let accessed = target.startAccessingSecurityScopedResource()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            if accessed { target.stopAccessingSecurityScopedResource() }
+            customMusicDir = target
+            folderUnavailable = true
+            return
+        }
+        customMusicDir = target
+        customMusicAccess = accessed
+        folderUnavailable = false
+        if stale,
+           let fresh = try? target.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(fresh, forKey: Self.bookmarkKey)
+        }
+    }
+
+    /// Switches the Default playlist to a folder picked in the Files app.
+    /// Existing Default files are moved into that folder so they stay playable,
+    /// and audio files already in the folder are added to the library.
+    func chooseMusicFolder(_ url: URL) async -> String? {
+        let fm = FileManager.default
+        let picked = url.standardizedFileURL
+        let scoped = picked.startAccessingSecurityScopedResource()
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: picked.path, isDirectory: &isDir), isDir.boolValue else {
+            if scoped { picked.stopAccessingSecurityScopedResource() }
+            return "Папка недоступна. Выберите папку в приложении «Файлы» ещё раз."
+        }
+        let bookmark: Data
+        do {
+            bookmark = try picked.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        } catch {
+            if scoped { picked.stopAccessingSecurityScopedResource() }
+            return "Не удалось сохранить доступ к папке: \(error.localizedDescription)"
+        }
+
+        let existing = defaultTracks
+        let trash = defaultMusicDir.appendingPathComponent("Корзина", isDirectory: true).standardizedFileURL.path
+        let moved = await Task.detached(priority: .userInitiated) { () -> [Track] in
+            let fm = FileManager.default
+            let pickedPath = picked.path
+            var result: [Track] = []
+            var seen = Set<String>()
+            for var track in existing {
+                guard let source = track.url else { continue }
+                let sourcePath = source.standardizedFileURL.path
+                guard fm.fileExists(atPath: sourcePath) else { continue }
+                if sourcePath.hasPrefix(trash + "/") { continue }
+                if source.standardizedFileURL.deletingLastPathComponent().path == pickedPath {
+                    if seen.insert(sourcePath).inserted { result.append(track) }
+                    continue
+                }
+                let destination = Self.uniqueDestination(for: source.lastPathComponent, in: picked)
+                do {
+                    try fm.moveItem(at: source, to: destination)
+                    track.url = destination
+                    if seen.insert(destination.standardizedFileURL.path).inserted {
+                        result.append(track)
+                    }
+                } catch {
+                    // Leave the file where it is if it cannot be moved.
+                    if seen.insert(sourcePath).inserted { result.append(track) }
+                }
+            }
+            let files = (try? fm.contentsOfDirectory(at: picked, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            for file in files where Self.audioExtensions.contains(file.pathExtension.lowercased()) {
+                let path = file.standardizedFileURL.path
+                guard seen.insert(path).inserted else { continue }
+                result.append(Self.makeTrack(for: file))
+            }
+            return result
+        }.value
+
+        if customMusicAccess { customMusicDir?.stopAccessingSecurityScopedResource() }
+        customMusicDir = picked
+        customMusicAccess = scoped
+        folderUnavailable = false
+        UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey)
+        defaultTracks = moved
+        deduplicateTracks()
+        save()
+        return nil
+    }
+
+    /// Moves Default files back into the app's own `Documents/Music` folder and
+    /// stops using the external folder.
+    func resetMusicFolder() async {
+        guard customMusicDir != nil else { return }
+        let existing = defaultTracks
+        let target = defaultMusicDir
+        let trash = target.appendingPathComponent("Корзина", isDirectory: true).standardizedFileURL.path
+        let moved = await Task.detached(priority: .userInitiated) { () -> [Track] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+            var result: [Track] = []
+            var seen = Set<String>()
+            for var track in existing {
+                guard let source = track.url else { continue }
+                let sourcePath = source.standardizedFileURL.path
+                guard fm.fileExists(atPath: sourcePath) else { continue }
+                if sourcePath.hasPrefix(trash + "/") { continue }
+                if source.standardizedFileURL.deletingLastPathComponent().path == target.path {
+                    if seen.insert(sourcePath).inserted { result.append(track) }
+                    continue
+                }
+                let destination = Self.uniqueDestination(for: source.lastPathComponent, in: target)
+                do {
+                    try fm.moveItem(at: source, to: destination)
+                    track.url = destination
+                    if seen.insert(destination.standardizedFileURL.path).inserted { result.append(track) }
+                } catch {
+                    if seen.insert(sourcePath).inserted { result.append(track) }
+                }
+            }
+            let files = (try? fm.contentsOfDirectory(at: target, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            for file in files where Self.audioExtensions.contains(file.pathExtension.lowercased()) {
+                let path = file.standardizedFileURL.path
+                guard seen.insert(path).inserted else { continue }
+                result.append(Self.makeTrack(for: file))
+            }
+            return result
+        }.value
+
+        if customMusicAccess { customMusicDir?.stopAccessingSecurityScopedResource() }
+        customMusicDir = nil
+        customMusicAccess = false
+        folderUnavailable = false
+        UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
+        defaultTracks = moved
+        deduplicateTracks()
+        save()
     }
 
     /// Drops duplicate entries that point at the same file inside one list.
@@ -305,6 +529,7 @@ final class Library: ObservableObject {
     // MARK: - Scan
 
     func rescan() {
+        guard !folderUnavailable else { return }
         var jobs: [(url: URL, playlist: UUID)] = []
 
         for playlist in playlists {
@@ -609,17 +834,18 @@ final class Library: ObservableObject {
               let index = try? JSONDecoder().decode(Index.self, from: data) else {
             return
         }
+        let keepMissing = folderUnavailable
         playlists = index.playlists
         defaultTracks = index.defaultTracks.filter { track in
             guard let url = track.url else { return false }
-            return FileManager.default.fileExists(atPath: url.path)
+            return keepMissing || FileManager.default.fileExists(atPath: url.path)
         }
         customTracks = Dictionary(
             uniqueKeysWithValues: index.customTracks.compactMap { key, list in
                 guard let id = UUID(uuidString: key) else { return nil }
                 let alive = list.filter { track in
                     guard let url = track.url else { return false }
-                    return FileManager.default.fileExists(atPath: url.path)
+                    return keepMissing || FileManager.default.fileExists(atPath: url.path)
                 }
                 return (id, alive)
             }

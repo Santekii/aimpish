@@ -1,8 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var showFolderPicker = false
+    @State private var folderBusy = false
+    @State private var folderError: String?
+    @State private var showFolderError = false
 
     var body: some View {
         ZStack {
@@ -23,6 +28,17 @@ struct SettingsView: View {
                             .padding(.bottom, 8)
 
                         pauseOnZeroCard
+
+                        Text("Файлы и папки")
+                            .font(.system(size: 10))
+                            .tracking(0.6)
+                            .textCase(.uppercase)
+                            .foregroundStyle(Color(hex: 0x7F7F7F))
+                            .padding(.horizontal, 18)
+                            .padding(.top, 20)
+                            .padding(.bottom, 8)
+
+                        storageCard
 
                         Text("Экспериментальное")
                             .font(.system(size: 10))
@@ -53,6 +69,33 @@ struct SettingsView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: app.promax)
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                folderBusy = true
+                Task { @MainActor in
+                    let error = await app.chooseMusicFolder(url)
+                    folderBusy = false
+                    if let error {
+                        folderError = error
+                        showFolderError = true
+                    }
+                }
+            case .failure(let error):
+                folderError = error.localizedDescription
+                showFolderError = true
+            }
+        }
+        .alert("Папка «Music»", isPresented: $showFolderError) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text(folderError ?? "Не удалось выбрать папку.")
+        }
     }
 
     private var header: some View {
@@ -91,6 +134,69 @@ struct SettingsView: View {
             Toggle("", isOn: $app.pauseOnZeroVolume)
                 .labelsHidden()
                 .tint(Theme.pink)
+        }
+        .padding(14)
+        .glass(16)
+        .padding(.horizontal, 16)
+    }
+
+    private var storageCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Папка «Music»")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.white)
+            Text(app.library.usesCustomMusicFolder
+                 ? "Плеер использует выбранную папку из «Файлов». Список треков, теги и обложки читаются и сохраняются прямо в оригинальные файлы этой папки."
+                 : "По умолчанию это «Файлы» → «На iPhone» → Obelisk → Music. Можно выбрать другую папку в «Файлах» (например, Music в iCloud Drive) — плеер будет работать с оригиналами в ней.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color(hex: 0x8F8F8F))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(app.library.musicFolderPath)
+                .font(.system(size: 10))
+                .foregroundStyle(Color(hex: 0x6F6F6F))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            HStack(spacing: 8) {
+                Button {
+                    showFolderPicker = true
+                } label: {
+                    HStack(spacing: 6) {
+                        if folderBusy {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.72)
+                        }
+                        Text(folderBusy ? "Переношу файлы…" : "Выбрать папку…")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .glass(12)
+                }
+                .buttonStyle(ObeliskButtonStyle())
+                .disabled(folderBusy)
+
+                if app.library.usesCustomMusicFolder {
+                    Button {
+                        folderBusy = true
+                        Task { @MainActor in
+                            await app.resetMusicFolder()
+                            folderBusy = false
+                        }
+                    } label: {
+                        Text("Сбросить")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .frame(width: 86, height: 38)
+                            .glass(12)
+                    }
+                    .buttonStyle(ObeliskButtonStyle())
+                    .disabled(folderBusy)
+                }
+            }
         }
         .padding(14)
         .glass(16)

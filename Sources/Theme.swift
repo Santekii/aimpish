@@ -579,37 +579,149 @@ struct AmbientBackdrop: View {
     }
 }
 
-/// Bottom panel whose Liquid Glass is filled with the *current cover art*
-/// (mockup `.plbottom`), not a flat average colour. The artwork is the
-/// cached 64px backdrop stretched behind the glass, so it stays cheap.
-struct CoverPanelBackground: View {
+/// Colour palette for the bottom glass panels, derived from the current cover
+/// so the glass picks up several related hues instead of one flat tint.
+struct PanelPalette {
+    let accent: Color
+    let light: Color
+    let warm: Color
+    let deep: Color
+    let glow: Color
+
+    init(data: Data?, seed: String) {
+        var hue: Double = Double(stableHash(seed) % 360) / 360
+        var sat: Double = 0.42
+        var bri: Double = 0.70
+        if let data {
+            var h: CGFloat = 0
+            var s: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
+            if ArtworkCache.shared.averageColor(for: data).getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
+                hue = Double(h)
+                sat = Double(s)
+                bri = Double(b)
+            }
+        }
+        func wrap(_ value: Double) -> Double {
+            value - floor(value)
+        }
+        accent = Color(
+            hue: wrap(hue),
+            saturation: min(0.82, max(0.30, sat + 0.08)),
+            brightness: min(0.92, max(0.52, bri + 0.06))
+        )
+        light = Color(
+            hue: wrap(hue + 0.07),
+            saturation: min(0.70, max(0.22, sat * 0.75 + 0.12)),
+            brightness: min(0.98, max(0.70, bri + 0.16))
+        )
+        warm = Color(
+            hue: wrap(hue - 0.11),
+            saturation: min(0.80, max(0.32, sat * 0.9 + 0.15)),
+            brightness: min(0.88, max(0.50, bri - 0.04))
+        )
+        deep = Color(
+            hue: wrap(hue + 0.02),
+            saturation: min(0.42, max(0.18, sat * 0.55 + 0.10)),
+            brightness: 0.15
+        )
+        glow = Color(hue: wrap(hue + 0.04), saturation: 0.22, brightness: 1.0)
+    }
+}
+
+/// Multi-layer glass used by the two bottom slabs (player transport panel and
+/// the music-page mini-player panel). Instead of one flat tint it stacks: a
+/// tinted deep base, the blurred cover, a diagonal wash across three
+/// cover-derived hues, corner light blooms, native Liquid Glass (or a
+/// material fallback), specular streaks and a lit rim.
+private struct PanelGlassSurface: View {
     var data: Data?
     var seed: String
-    var radius: CGFloat = 24
-    var dim: Double = 0.26
+    var radius: CGFloat
+    var textureOpacity: Double
+    var dimOpacity: Double
 
     var body: some View {
         let shape = TopRoundedRectangle(radius: radius)
-
+        let p = PanelPalette(data: data, seed: seed)
         ZStack {
-            GeometryReader { geo in
-                Group {
-                    if let data, let image = ArtworkCache.shared.backdrop(for: data) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                            .saturation(1.25)
-                    } else {
-                        FallbackCover(seed: seed)
-                    }
+            // 1. Deep cover-tinted base with a multi-stop vertical gradient.
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: p.deep.opacity(dimOpacity), location: 0.0),
+                        .init(color: Color.black.opacity(min(0.92, dimOpacity + 0.06)), location: 0.52),
+                        .init(color: Color.black.opacity(min(0.96, dimOpacity + 0.16)), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            // 2. Cached, pre-blurred cover texture gives the glass real
+            //    colour variation instead of one uniform layer.
+            if let data, let image = ArtworkCache.shared.backdrop(for: data) {
+                GeometryReader { geo in
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .saturation(1.55)
+                        .contrast(1.05)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
+                .opacity(textureOpacity)
+            } else {
+                FallbackCover(seed: seed)
+                    .saturation(1.3)
+                    .opacity(textureOpacity * 0.85)
             }
 
-            shape.fill(Color.black.opacity(dim))
+            // 3. Diagonal colour wash: cover hue -> analogous light hue ->
+            //    shifted warm hue, so the panel never leans into one colour.
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: p.accent.opacity(0.56), location: 0.0),
+                        .init(color: p.light.opacity(0.26), location: 0.30),
+                        .init(color: p.accent.opacity(0.10), location: 0.54),
+                        .init(color: p.warm.opacity(0.34), location: 0.80),
+                        .init(color: p.deep.opacity(0.46), location: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
 
+            // 4. Radial light blooms from three different spots.
+            shape.fill(
+                RadialGradient(
+                    colors: [p.glow.opacity(0.46), p.light.opacity(0.16), .clear],
+                    center: UnitPoint(x: 0.14, y: 0.02),
+                    startRadius: 0,
+                    endRadius: 230
+                )
+            )
+            shape.fill(
+                RadialGradient(
+                    colors: [p.warm.opacity(0.40), p.accent.opacity(0.14), .clear],
+                    center: UnitPoint(x: 0.90, y: 0.96),
+                    startRadius: 0,
+                    endRadius: 250
+                )
+            )
+            shape.fill(
+                RadialGradient(
+                    colors: [p.light.opacity(0.22), .clear],
+                    center: UnitPoint(x: 0.62, y: 0.30),
+                    startRadius: 0,
+                    endRadius: 170
+                )
+            )
+
+            // 5. Native Liquid Glass layer: blurs/refracts everything below.
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 Color.clear
@@ -621,41 +733,91 @@ struct CoverPanelBackground: View {
             shape.fill(.ultraThinMaterial)
             #endif
 
-            GlassSheen(radius: radius, strength: 0.85)
+            // 6. Specular streaks laid over the glass.
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.20), location: 0.0),
+                        .init(color: Color.white.opacity(0.05), location: 0.26),
+                        .init(color: .clear, location: 0.48),
+                        .init(color: Color.white.opacity(0.07), location: 0.72),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            shape.fill(
+                LinearGradient(
+                    colors: [.white.opacity(0.13), .white.opacity(0.02), .clear],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            )
 
-            shape.stroke(Color.white.opacity(0.28), lineWidth: 1)
+            GlassSheen(radius: radius, strength: 1.0)
+
+            // 7. Lit rim: gradient border plus a crisp top inner edge.
+            shape.stroke(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.52), location: 0.0),
+                        .init(color: p.glow.opacity(0.24), location: 0.35),
+                        .init(color: Color.white.opacity(0.10), location: 0.70),
+                        .init(color: Color.white.opacity(0.30), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 1
+            )
+            shape.stroke(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.42), .clear],
+                    startPoint: .top,
+                    endPoint: UnitPoint(x: 0.5, y: 0.16)
+                ),
+                lineWidth: 1.2
+            )
+            .blur(radius: 0.4)
         }
         .clipShape(shape)
     }
 }
 
-/// Bottom panel of the player: real Liquid Glass over the dark background,
-/// no cover art inside the glass.
+/// Bottom panel of the music page: cover-filled Liquid Glass above the list.
+struct CoverPanelBackground: View {
+    var data: Data?
+    var seed: String
+    var radius: CGFloat = 24
+    var dim: Double = 0.24
+
+    var body: some View {
+        PanelGlassSurface(
+            data: data,
+            seed: seed,
+            radius: radius,
+            textureOpacity: 0.52,
+            dimOpacity: dim
+        )
+    }
+}
+
+/// Bottom panel of the player: the same multi-layer glass, with a lighter
+/// cover texture so it reads as glass over the full-bleed cover backdrop.
 struct GlassPanelBackground: View {
+    var data: Data? = nil
+    var seed: String = "Obelisk"
     var radius: CGFloat = 26
 
     var body: some View {
-        let shape = TopRoundedRectangle(radius: radius)
-
-        ZStack {
-            shape.fill(Color(hex: 0x161418).opacity(0.82))
-
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                Color.clear
-                    .glassEffect(nativeGlass(clear: true), in: shape)
-            } else {
-                shape.fill(.ultraThinMaterial)
-            }
-            #else
-            shape.fill(.ultraThinMaterial)
-            #endif
-
-            GlassSheen(radius: radius, strength: 0.85)
-
-            shape.stroke(Color.white.opacity(0.28), lineWidth: 1)
-        }
-        .clipShape(shape)
+        PanelGlassSurface(
+            data: data,
+            seed: seed,
+            radius: radius,
+            textureOpacity: 0.40,
+            dimOpacity: 0.30
+        )
     }
 }
 

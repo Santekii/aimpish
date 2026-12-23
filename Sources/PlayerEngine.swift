@@ -325,6 +325,116 @@ final class PlayerEngine: ObservableObject {
         load(track, resumeAfterLoad: wasPlaying)
     }
 
+    /// Refreshes queue entries from the library (e.g. after a playlist was
+    /// deleted and its files moved, or the music folder changed). Entries that
+    /// are not part of the library anymore are kept as-is when their file
+    /// still exists, so nothing vanishes from the queue unexpectedly.
+    func syncWithLibrary(_ tracks: [Track]) {
+        guard !queue.isEmpty else { return }
+        var byID: [UUID: Track] = [:]
+        byID.reserveCapacity(tracks.count)
+        for track in tracks { byID[track.id] = track }
+        let loadedID = current?.id
+        let oldIndex = queue.indices.contains(queueIndex) ? queueIndex : -1
+        let wasCurrent = oldIndex >= 0 && loadedID == queue[oldIndex].id
+        var updated: [Track] = []
+        updated.reserveCapacity(queue.count)
+        var newCurrentIndex = -1
+        var removedBefore = 0
+        for (index, entry) in queue.enumerated() {
+            if let fresh = byID[entry.id] {
+                if index == oldIndex { newCurrentIndex = updated.count }
+                if entry.id == loadedID, let cur = current, cur.source == .local,
+                   let curURL = cur.url, FileManager.default.fileExists(atPath: curURL.path) {
+                    // Keep the loaded instance (and its live URL) only while
+                    // the file is still where the engine opened it. If the file
+                    // was moved (playlist deleted / folder changed), use the
+                    // refreshed entry with its new URL instead.
+                    updated.append(cur)
+                } else {
+                    updated.append(fresh)
+                }
+            } else if let url = entry.url, FileManager.default.fileExists(atPath: url.path) {
+                if index == oldIndex { newCurrentIndex = updated.count }
+                updated.append(entry)
+            } else if index < oldIndex {
+                removedBefore += 1
+            }
+        }
+        if updated.isEmpty {
+            // Queue referenced only deleted files; leave the current entry so
+            // a playing song is never cut off.
+            if let current, let url = current.url, FileManager.default.fileExists(atPath: url.path) {
+                queue = [current]
+                queueIndex = 0
+            }
+            return
+        }
+        queue = updated
+        if wasCurrent, newCurrentIndex >= 0 {
+            queueIndex = newCurrentIndex
+        } else if oldIndex >= 0 {
+            queueIndex = max(0, min(updated.count - 1, oldIndex - removedBefore))
+        } else {
+            queueIndex = updated.isEmpty ? -1 : min(queueIndex, updated.count - 1)
+        }
+    }
+
+    /// Removes deleted tracks from the queue. If the song that is playing was
+    /// deleted, playback moves on to the next remaining song (or stops cleanly
+    /// when the queue is empty) instead of pointing at a missing file.
+    func dropTracks(_ ids: Set<UUID>) {
+        guard !ids.isEmpty, !queue.isEmpty else { return }
+        let currentIndex = queue.indices.contains(queueIndex) ? queueIndex : -1
+        let wasCurrent = currentIndex >= 0 && ids.contains(queue[currentIndex].id)
+        let wasPlayingNow = isPlaying
+        var removedBefore = 0
+        var remaining: [Track] = []
+        remaining.reserveCapacity(queue.count)
+        for (index, item) in queue.enumerated() {
+            if ids.contains(item.id) {
+                if index < currentIndex { removedBefore += 1 }
+                continue
+            }
+            remaining.append(item)
+        }
+        guard wasCurrent else {
+            if remaining.isEmpty {
+                queue = []
+                queueIndex = -1
+                return
+            }
+            let newIndex = max(0, min(remaining.count - 1, queueIndex - removedBefore))
+            queue = remaining
+            queueIndex = newIndex
+            return
+        }
+        if remaining.isEmpty {
+            queue = []
+            queueIndex = -1
+            stopAndClear()
+            return
+        }
+        let newIndex = max(0, min(remaining.count - 1, currentIndex - removedBefore))
+        queue = remaining
+        queueIndex = newIndex
+        load(remaining[newIndex], resumeAfterLoad: wasPlayingNow)
+    }
+
+    private func stopAndClear() {
+        loadToken += 1
+        stopTicker()
+        dsp = nil
+        isPlaying = false
+        endHandled = false
+        if isGraphReady { engine.pause() }
+        current = nil
+        duration = 0
+        position = 0
+        onPosition?(0)
+        updateNowPlaying()
+    }
+
     func resetEQ() {
         eqGains = Array(repeating: 0, count: Self.controlFrequencies.count)
         preamp = 0

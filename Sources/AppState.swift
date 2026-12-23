@@ -23,6 +23,9 @@ final class AppState: ObservableObject {
     let apple: AppleMusicService
     let lyrics = LyricsStore()
     let presets = EQPresetStore()
+    /// Album grids observe this small store instead of AppState, so a large
+    /// Apple Music library finishing its load never invalidates the whole UI.
+    let albums = AlbumStore()
 
     @Published var page = 0
     @Published var drawerOpen = false
@@ -69,7 +72,6 @@ final class AppState: ObservableObject {
     }
 
     private var bag = Set<AnyCancellable>()
-    private var albumsCache: [Album] = []
     private var pausedByZero = false
 
     init() {
@@ -80,7 +82,10 @@ final class AppState: ObservableObject {
         // it actually changed. Forwarding `apple.objectWillChange` made every
         // Apple Music poll tick invalidate the complete page tree.
         let forwarded: [AnyPublisher<Void, Never>] = [
-            player.$current.map { $0?.id }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
+            // Compare the whole track, not only its id: after a tag edit the
+            // current song keeps its id while title/artist/cover change, and
+            // the player screens must re-render with the new metadata.
+            player.$current.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             player.$isPlaying.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             player.$duration.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             player.$shuffle.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
@@ -89,8 +94,6 @@ final class AppState: ObservableObject {
             apple.$isPlaying.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             apple.$duration.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             apple.$authorized.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
-            apple.$loading.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
-            apple.$tracks.map { $0.map(\.id) }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher(),
             presets.$presets.map { $0.map(\.id) }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
         ]
         Publishers.MergeMany(forwarded)
@@ -106,15 +109,13 @@ final class AppState: ObservableObject {
             }
             .store(in: &bag)
 
+        // Apple Music tracks are deliberately not forwarded to AppState: the
+        // Music page list and the Albums store observe the service themselves.
         apple.$tracks
-            .map { $0.map(\.id) }
-            .removeDuplicates()
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self else { return }
-                self.rebuildAlbums()
-                self.objectWillChange.send()
+                self?.rebuildAlbums()
             }
             .store(in: &bag)
 
@@ -342,8 +343,70 @@ final class AppState: ObservableObject {
 
     func deletePlaylist(_ playlist: Playlist) {
         library.deletePlaylist(playlist)
-        if let current = player.current,
-           let updated = library.allLocalTracks.first(where: { $0.id == current.id }) {
+        if case .local(let id) = selection, library.playlist(id) == nil {
+            selection = .local(Library.defaultPlaylistID)
+        }
+        // Moved files keep their song entries but get new URLs in Default;
+        // point the live queue at them so next/previous never hits a stale URL.
+        let all = library.allLocalTracks
+        player.syncWithLibrary(all)
+        if let current = player.current, let updated = all.first(where: { $0.id == current.id }) {
+            player.updateMetadata(updated)
+        }
+        rebuildAlbums()
+    }
+
+    /// Deletes local tracks from the library (their files are moved to the
+    /// "Корзина" folder inside Music instead of being erased) and keeps the
+    /// player's queue consistent.
+    func deleteTracks(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let removed = library.remove(ids: ids)
+        guard !removed.isEmpty else { return }
+        let removedIDs = Set(removed.map { $0.id })
+        player.dropTracks(removedIDs)
+        if let tag = tagTrack, removedIDs.contains(tag.id) {
+            tagTrack = nil
+            showTags = false
+        }
+        rebuildAlbums()
+    }
+
+    /// Rewrites the tags in the original file and only then updates the
+    /// library entry. Returns an error message, or nil on success.
+    func saveTags(_ draft: Track) async -> String? {
+        switch await library.saveTags(draft) {
+        case .success(let saved):
+            if let current = player.current, current.id == saved.id {
+                player.updateMetadata(saved)
+            }
+            rebuildAlbums()
+            return nil
+        case .failure(let error):
+            return error.message
+        }
+    }
+
+    /// Points the default playlist at a folder chosen in the Files app, moving
+    /// existing default tracks there so they stay playable.
+    func chooseMusicFolder(_ url: URL) async -> String? {
+        let error = await library.chooseMusicFolder(url)
+        if error == nil {
+            let all = library.allLocalTracks
+            player.syncWithLibrary(all)
+            if let current = player.current, let updated = all.first(where: { $0.id == current.id }) {
+                player.updateMetadata(updated)
+            }
+            rebuildAlbums()
+        }
+        return error
+    }
+
+    func resetMusicFolder() async {
+        await library.resetMusicFolder()
+        let all = library.allLocalTracks
+        player.syncWithLibrary(all)
+        if let current = player.current, let updated = all.first(where: { $0.id == current.id }) {
             player.updateMetadata(updated)
         }
         rebuildAlbums()
@@ -364,26 +427,11 @@ final class AppState: ObservableObject {
     // MARK: - Albums (cached; rebuilt only when the libraries change)
 
     var allAlbums: [Album] {
-        albumsCache
+        albums.all
     }
 
     private func rebuildAlbums() {
-        var tracks = library.allLocalTracks
-        let localIdentities = Set(tracks.map { $0.identity })
-        for track in apple.tracks where !localIdentities.contains(track.identity) {
-            tracks.append(track)
-        }
-        // An "album" needs an actual album tag. The Default playlist and
-        // untagged files must never show up here.
-        let grouped = Album.group(tracks.filter {
-            !$0.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        })
-        albumsCache = grouped.filter { album in
-            let title = album.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !title.isEmpty
-                && title.localizedCaseInsensitiveCompare("Default") != .orderedSame
-                && title.localizedCaseInsensitiveCompare("Без альбома") != .orderedSame
-        }
+        albums.rebuild(local: library.allLocalTracks, apple: apple.tracks)
     }
 
     // MARK: - Lyrics
@@ -472,15 +520,12 @@ final class AppState: ObservableObject {
     }
 
     /// Text for a lyric line in the chosen script. Romaji is never
-    /// transliterated by us: only a document fetched from Genius is shown, and
-    /// without one the original line stays as-is. Latin still converts
-    /// Cyrillic letters.
+    /// transliterated by us: only a ready-made romaji document fetched from
+    /// Genius is shown, and without one the original line stays as-is.
     func displayText(_ raw: String, at index: Int, script: LyricsScript) -> String {
         switch script {
         case .original:
             return raw
-        case .latin:
-            return Transliteration.render(raw, as: .latin)
         case .romaji:
             if index >= 0,
                let romaji = romajiDoc,

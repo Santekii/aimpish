@@ -3,13 +3,11 @@ import Foundation
 enum LyricsScript: String, CaseIterable {
     case original
     case romaji
-    case latin
 
     var title: String {
         switch self {
         case .original: return "Оригинал"
         case .romaji: return "Romaji"
-        case .latin: return "Латиница"
         }
     }
 
@@ -17,7 +15,6 @@ enum LyricsScript: String, CaseIterable {
         switch self {
         case .original: return "Ориг"
         case .romaji: return "Romaji"
-        case .latin: return "Latin"
         }
     }
 }
@@ -111,39 +108,10 @@ enum Transliteration {
         return (single, 1)
     }
 
-    private static let cyrillic: [Character: String] = [
-        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo",
-        "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
-        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
-        "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
-        "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
-        "і": "i", "ї": "yi", "є": "ye", "ґ": "g", "ў": "u",
-        "А": "A", "Б": "B", "В": "V", "Г": "G", "Д": "D", "Е": "E", "Ё": "Yo",
-        "Ж": "Zh", "З": "Z", "И": "I", "Й": "Y", "К": "K", "Л": "L", "М": "M",
-        "Н": "N", "О": "O", "П": "P", "Р": "R", "С": "S", "Т": "T", "У": "U",
-        "Ф": "F", "Х": "Kh", "Ц": "Ts", "Ч": "Ch", "Ш": "Sh", "Щ": "Shch",
-        "Ъ": "", "Ы": "Y", "Ь": "", "Э": "E", "Ю": "Yu", "Я": "Ya",
-        "І": "I", "Ї": "Yi", "Є": "Ye", "Ґ": "G", "Ў": "U"
-    ]
-
-    /// Cyrillic -> Latin transliteration; other characters pass through.
-    static func latin(_ text: String) -> String {
-        var output = ""
-        for char in text {
-            if let mapped = cyrillic[char] {
-                output += mapped
-            } else {
-                output.append(char)
-            }
-        }
-        return output
-    }
-
     static func render(_ text: String, as script: LyricsScript) -> String {
         switch script {
         case .original: return text
         case .romaji: return romaji(text)
-        case .latin: return latin(text)
         }
     }
 

@@ -245,7 +245,7 @@ struct PlayerView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 18)
         .background {
-            GlassPanelBackground(radius: 26)
+            GlassPanelBackground(data: track?.artworkData, seed: seed, radius: 26)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -267,11 +267,7 @@ struct PlayerView: View {
                     .frame(width: 44, height: 44)
             }
 
-            Button { app.togglePlayPause() } label: {
-                Image(systemName: app.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32, weight: .medium))
-                    .frame(width: 62, height: 56)
-            }
+            TransportPlayButton(apple: app.apple)
 
             Button { app.next() } label: {
                 Image(systemName: "forward.end")

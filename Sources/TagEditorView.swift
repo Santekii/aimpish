@@ -50,6 +50,9 @@ struct TagEditorView: View {
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
     @State private var copied = false
+    @State private var saving = false
+    @State private var saveError: String?
+    @State private var showSaveError = false
 
     init(track: Track) {
         self.track = track
@@ -74,6 +77,11 @@ struct TagEditorView: View {
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .alert("Не удалось сохранить теги", isPresented: $showSaveError) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text(saveError ?? "Файл не изменён.")
+        }
         .onChange(of: photoItem) { item in
             guard let item else { return }
             Task {
@@ -101,6 +109,7 @@ struct TagEditorView: View {
 
             HStack {
                 GlassIconButton(symbol: "arrow.left", size: 38, iconSize: 18) {
+                    guard !saving else { return }
                     if editing {
                         showExitDialog = true
                     } else {
@@ -109,15 +118,23 @@ struct TagEditorView: View {
                 }
                 Spacer()
                 if canEdit {
-                    GlassIconButton(
-                        symbol: editing ? "internaldrive" : "pencil",
-                        size: 38,
-                        iconSize: 18
-                    ) {
-                        if editing {
-                            save()
-                        } else {
-                            editing = true
+                    if saving {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(.white)
+                            .frame(width: 38, height: 38)
+                            .glassCircle(interactive: false)
+                    } else {
+                        GlassIconButton(
+                            symbol: editing ? "internaldrive" : "pencil",
+                            size: 38,
+                            iconSize: 18
+                        ) {
+                            if editing {
+                                save()
+                            } else {
+                                editing = true
+                            }
                         }
                     }
                 } else {
@@ -334,10 +351,20 @@ struct TagEditorView: View {
     }
 
     private func save() {
-        app.library.updateTrack(draft)
-        app.player.updateMetadata(draft)
-        editing = false
-        dismiss()
+        guard canEdit, !saving else { return }
+        saving = true
+        let draft = self.draft
+        Task { @MainActor in
+            let error = await app.saveTags(draft)
+            saving = false
+            if let error {
+                saveError = error
+                showSaveError = true
+            } else {
+                editing = false
+                dismiss()
+            }
+        }
     }
 
     // MARK: - Exit dialog
