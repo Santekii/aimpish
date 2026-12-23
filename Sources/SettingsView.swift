@@ -145,11 +145,13 @@ struct SettingsView: View {
             Text("Папка «Music»")
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.white)
-            Text(app.library.usesCustomMusicFolder
-                 ? "Плеер играет и сохраняет теги прямо в оригиналах выбранной папки (включая вложенные папки загрузок). Ничего не копируется в папку приложения."
-                 : "Чтобы не держать дубликаты в папке приложения, выберите в «Файлах» папку загрузок Yandex Browser (или любую другую) — плеер будет работать с оригиналами прямо в ней. Сейчас используется «На iPhone → Obelisk → Music».")
+            Text(app.library.isMusicFolderUnavailable
+                 ? "Сохранённая папка сейчас недоступна — доступ к ней потерян. Выберите её заново в «Файлах» кнопкой ниже; сохранённый список треков не удалён."
+                 : (app.library.usesCustomMusicFolder
+                    ? "Плеер играет и сохраняет теги прямо в оригиналах выбранной папки (включая вложенные папки загрузок). Ничего не копируется в папку приложения."
+                    : "Чтобы не держать дубликаты в папке приложения, выберите в «Файлах» папку загрузок Yandex Browser (или любую другую) — плеер будет работать с оригиналами прямо в ней. Сейчас используется «На iPhone → Obelisk → Music»."))
                 .font(.system(size: 10.5))
-                .foregroundStyle(Color(hex: 0x8F8F8F))
+                .foregroundStyle(app.library.isMusicFolderUnavailable ? Color.orange.opacity(0.9) : Color(hex: 0x8F8F8F))
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
             Text(app.library.musicFolderPath)
@@ -168,7 +170,7 @@ struct SettingsView: View {
                                 .tint(.white)
                                 .scaleEffect(0.72)
                         }
-                        Text(folderBusy ? "Переношу файлы…" : "Выбрать папку…")
+                        Text(folderBusy ? "Сканирую папку…" : "Выбрать папку…")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.white)
                     }

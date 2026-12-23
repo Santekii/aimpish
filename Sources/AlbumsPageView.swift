@@ -20,16 +20,7 @@ struct AlbumsPageView: View {
     var body: some View {
         ZStack {
             AmbientBackdrop(data: app.current?.artworkData, seed: app.current?.title ?? "Альбомы")
-
-            if let album = app.selectedAlbum {
-                AlbumDetailView(album: album) {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        app.selectedAlbum = nil
-                    }
-                }
-            } else {
-                gridPage
-            }
+            gridPage
         }
     }
 
@@ -204,9 +195,7 @@ struct AlbumsPageView: View {
     }
 
     private func open(_ album: Album) {
-        withAnimation(.easeOut(duration: 0.2)) {
-            app.selectedAlbum = album
-        }
+        app.openAlbum(album)
     }
 }
 

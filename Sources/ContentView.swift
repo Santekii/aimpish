@@ -41,13 +41,10 @@ struct ContentView: View {
                         MusicPageView()
                             .frame(width: width, height: geo.size.height)
                         Group {
-                            // Page 2 is Albums in Apple Music mode; selecting an
-                            // album swaps it to the album's track list.
-                            if app.selectedAlbum != nil {
-                                MusicPageView()
-                            } else {
-                                AlbumsPageView(store: app.albums)
-                            }
+                            // Page 2 is always the Albums grid. Opening an
+                            // album moves to page 1, where its track list
+                            // replaces the normal Apple Music songs list.
+                            AlbumsPageView(store: app.albums)
                         }
                         .frame(width: width, height: geo.size.height)
                     }
@@ -203,14 +200,10 @@ struct ContentView: View {
                     }
                 case 2:
                     if dx > 0 {
-                        if app.selectedAlbum != nil {
-                            withAnimation(pageSpring) {
-                                dragOffset = 0
-                                app.selectedAlbum = nil
-                            }
-                        } else {
-                            go(to: 1)
-                        }
+                        // The album list lives on page 1 in place of the regular
+                        // Apple Music tracks, so a right swipe from the grid
+                        // simply returns to the music tab.
+                        go(to: 1)
                     } else {
                         settleBack()
                     }

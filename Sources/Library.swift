@@ -32,6 +32,10 @@ final class Library: ObservableObject {
     private var folderUnavailable = false
     var musicDir: URL { customMusicDir ?? defaultMusicDir }
     var usesCustomMusicFolder: Bool { customMusicDir != nil }
+    /// The saved external folder is known but cannot be read right now (for
+    /// example its security scope was lost): keep saved tracks and ask the
+    /// user to pick the folder again instead of showing an empty library.
+    var isMusicFolderUnavailable: Bool { customMusicDir != nil && folderUnavailable }
     var musicFolderPath: String { musicDir.path }
 
     private struct Index: Codable {
@@ -212,7 +216,9 @@ final class Library: ObservableObject {
         var seen = Set<UUID>()
         for track in all where ids.contains(track.id) {
             guard seen.insert(track.id).inserted else { continue }
-            if let url = track.url?.standardizedFileURL, !keepPaths.contains(url.path) {
+            if let url = track.url, !keepPaths.contains(url.standardizedFileURL.path) {
+                // Use the original URL object for file operations; standardized
+                // URLs are only for comparisons.
                 if fm.fileExists(atPath: url.path) {
                     try? fm.removeItem(at: url)
                 }
@@ -320,7 +326,11 @@ final class Library: ObservableObject {
             folderUnavailable = true
             return
         }
-        let target = resolved.standardizedFileURL
+        // Never standardize the URL before calling startAccessing: the security
+        // scope granted by the Files picker is attached to the URL object
+        // returned by the system. A rebuilt URL loses that token and leaves the
+        // folder unreadable on the next launch.
+        let target = resolved
         let accessed = target.startAccessingSecurityScopedResource()
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir),
@@ -330,10 +340,11 @@ final class Library: ObservableObject {
             folderUnavailable = true
             return
         }
+        let readable = (try? FileManager.default.contentsOfDirectory(atPath: target.path)) != nil
         customMusicDir = target
         customMusicAccess = accessed
-        folderUnavailable = false
-        if stale,
+        folderUnavailable = !readable
+        if stale, readable,
            let fresh = try? target.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
             UserDefaults.standard.set(fresh, forKey: Self.bookmarkKey)
         }
@@ -347,7 +358,10 @@ final class Library: ObservableObject {
     /// inside the app container.
     func chooseMusicFolder(_ url: URL) async -> String? {
         let fm = FileManager.default
-        let picked = url.standardizedFileURL
+        // Keep the exact URL returned by the picker: its security scope is tied
+        // to that URL object, so standardizing it before `startAccessing`
+        // makes the folder unreadable.
+        let picked = url
         let scoped = picked.startAccessingSecurityScopedResource()
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: picked.path, isDirectory: &isDir), isDir.boolValue else {
@@ -362,9 +376,19 @@ final class Library: ObservableObject {
             return "Не удалось сохранить доступ к папке: \(error.localizedDescription)"
         }
 
-        let scanned = await Task.detached(priority: .userInitiated) {
+        let scannedResult = await Task.detached(priority: .userInitiated) {
             Self.scanTracks(in: picked)
         }.value
+        guard let scanned = scannedResult else {
+            if scoped { picked.stopAccessingSecurityScopedResource() }
+            return "Не удалось прочитать выбранную папку. Проверьте, что она открывается в приложении «Файлы»."
+        }
+        // Don't replace a working library with an empty folder by accident and
+        // don't silently show "folder in use" while the list is empty.
+        guard !scanned.isEmpty else {
+            if scoped { picked.stopAccessingSecurityScopedResource() }
+            return "В выбранной папке не найдено аудиофайлов (mp3, m4a, flac, wav и т. п.). Если музыка лежит во вложенной папке, выберите её или убедитесь, что файлы видны в «Файлах»."
+        }
 
         if customMusicAccess { customMusicDir?.stopAccessingSecurityScopedResource() }
         customMusicDir = picked
@@ -376,12 +400,14 @@ final class Library: ObservableObject {
 
         // Once the picked folder is the active library, the private copies
         // that used to live in Obelisk/Music are redundant duplicates. Only
-        // clean them out when the picked folder actually contains music, so
-        // choosing an empty/wrong folder by mistake cannot wipe the old files
-        // (they stay recoverable via "Сбросить").
+        // clean them out when the picked folder is completely separate from
+        // `Documents/Music`, so choosing a parent or child of it never erases
+        // files that the new library still references.
         let defaultPath = defaultMusicDir.standardizedFileURL.path
-        let pickedPath = picked.path
-        if !scanned.isEmpty, pickedPath != defaultPath, !pickedPath.hasPrefix(defaultPath + "/") {
+        let pickedPath = picked.standardizedFileURL.path
+        let pickedInsideDefault = pickedPath == defaultPath || pickedPath.hasPrefix(defaultPath + "/")
+        let defaultInsidePicked = defaultPath == pickedPath || defaultPath.hasPrefix(pickedPath + "/")
+        if !pickedInsideDefault, !defaultInsidePicked {
             let appFolder = defaultMusicDir
             await Task.detached(priority: .utility) {
                 Self.removeLegacyTrash(in: appFolder)
@@ -407,7 +433,7 @@ final class Library: ObservableObject {
         let scanned = await Task.detached(priority: .userInitiated) {
             Self.scanTracks(in: target)
         }.value
-        defaultTracks = scanned
+        defaultTracks = scanned ?? []
         deduplicateTracks()
         save()
     }
@@ -507,7 +533,10 @@ final class Library: ObservableObject {
 
         for playlist in playlists {
             let folderURL = folder(for: playlist.id)
-            let audio = Self.audioURLs(in: folderURL)
+            // If the folder currently cannot be listed (for example an external
+            // folder lost its security scope), keep the saved entries instead
+            // of treating every track as missing and wiping the playlist.
+            guard let audio = Self.audioURLs(in: folderURL) else { continue }
             let existing = Set(audio.map { $0.standardizedFileURL.path })
 
             // Drop entries whose files disappeared.
@@ -602,41 +631,65 @@ final class Library: ObservableObject {
     // MARK: - Files
 
     /// Recursively lists audio files in a folder (including subfolders such as
-    /// `Downloads`), sorted for stable playlist order. Hidden items and the
-    /// legacy "Корзина" folder are skipped.
-    nonisolated static func audioURLs(in folder: URL) -> [URL] {
+    /// `Downloads`), sorted for stable playlist order. Hidden items, packages
+    /// and the legacy "Корзина"/"Covers" folders are skipped. Returns `nil` when
+    /// the folder itself cannot be listed, so callers can distinguish "no
+    /// permission / unavailable" from a genuinely empty folder.
+    nonisolated static func audioURLs(in folder: URL) -> [URL]? {
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
-        var result: [URL] = []
-        for case let url as URL in enumerator {
-            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if isDirectory {
-                let name = url.lastPathComponent
-                if name == "Корзина" || name == "Covers" {
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-            guard Self.audioExtensions.contains(url.pathExtension.lowercased()) else { continue }
-            result.append(url.standardizedFileURL)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
         }
-        result.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        // Probe the root first: a permission failure must not look like an
+        // empty folder.
+        guard (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) != nil else {
+            return nil
+        }
+        var result: [URL] = []
+        var visited = Set<String>()
+
+        func walk(_ dir: URL, depth: Int) {
+            guard depth <= 16 else { return }
+            let key = dir.standardizedFileURL.path
+            guard visited.insert(key).inserted else { return }
+            let items = (try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for item in items {
+                let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                let isDirectory = values?.isDirectory ?? item.hasDirectoryPath
+                if isDirectory {
+                    let name = item.lastPathComponent
+                    if name == "Корзина" || name == "Covers" || values?.isPackage == true {
+                        continue
+                    }
+                    walk(item, depth: depth + 1)
+                } else if Self.audioExtensions.contains(item.pathExtension.lowercased()) {
+                    result.append(item)
+                }
+            }
+        }
+
+        walk(folder, depth: 0)
+        result.sort {
+            $0.standardizedFileURL.path.localizedStandardCompare($1.standardizedFileURL.path) == .orderedAscending
+        }
         return result
     }
 
     /// Reads metadata for every audio file in a folder (off the main thread
-    /// when called from choose/reset).
-    nonisolated static func scanTracks(in folder: URL) -> [Track] {
-        audioURLs(in: folder).map { Self.makeTrack(for: $0) }
+    /// when called from choose/reset). `nil` means the folder was unreadable.
+    nonisolated static func scanTracks(in folder: URL) -> [Track]? {
+        guard let urls = audioURLs(in: folder) else { return nil }
+        return urls.map { Self.makeTrack(for: $0) }
     }
 
     nonisolated static func removeAudioFiles(in folder: URL) {
         let fm = FileManager.default
-        for url in audioURLs(in: folder) {
+        for url in audioURLs(in: folder) ?? [] {
             try? fm.removeItem(at: url)
         }
     }

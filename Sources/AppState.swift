@@ -253,6 +253,20 @@ final class AppState: ObservableObject {
         rawTogglePlayPause()
     }
 
+    /// Cycles Normal → Repeat all → Repeat one for both engines. The repeat
+    /// button lives in the shared transport bar, so Apple Music playback has
+    /// to mirror the choice onto `MPMusicPlayerController` too.
+    func cycleRepeatMode() {
+        let next = player.repeatMode.next
+        player.repeatMode = next
+        apple.setRepeatMode(next)
+    }
+
+    func toggleShuffle() {
+        player.shuffle.toggle()
+        apple.setShuffle(player.shuffle)
+    }
+
     func next() {
         pausedByZero = false
         if source == .local {
@@ -316,7 +330,6 @@ final class AppState: ObservableObject {
     }
 
     var isApplePlaylist: Bool {
-        if selectedAlbum != nil { return false }
         if case .apple = selection { return true }
         return false
     }
@@ -392,8 +405,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Points the default playlist at a folder chosen in the Files app, moving
-    /// existing default tracks there so they stay playable.
+    /// Points the default playlist at a folder chosen in the Files app. The
+    /// originals stay in place; tracks are scanned from there and no copies
+    /// are written into the player's own folder.
     func chooseMusicFolder(_ url: URL) async -> String? {
         let error = await library.chooseMusicFolder(url)
         if error == nil {
@@ -427,6 +441,18 @@ final class AppState: ObservableObject {
 
     func exitAlbum() {
         selectedAlbum = nil
+    }
+
+    /// Opens an album's track list inside the normal music tab instead of a
+    /// separate page: the album replaces the Apple Music song list on page 1
+    /// while the Albums grid stays the third swipe page.
+    func openAlbum(_ album: Album) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
+            selectedAlbum = album
+            if albumsAvailable, page != 1 {
+                page = 1
+            }
+        }
     }
 
     // MARK: - Albums (cached; rebuilt only when the libraries change)

@@ -65,10 +65,14 @@ struct MusicPageView: View {
         ZStack(alignment: .top) {
             Theme.bg.ignoresSafeArea()
 
+            // The bottom glass panel is part of the vertical layout instead of
+            // floating over the list: the ScrollView ends exactly at the top of
+            // the panel, so no row can be hidden under an invisible hit region.
             VStack(spacing: 0) {
                 header
                 if searchOpen { searchField }
                 content
+                bottomPanel
             }
 
             if showMenu {
@@ -97,10 +101,9 @@ struct MusicPageView: View {
         // Page swipes are handled centrally by the pager in ContentView:
         // right returns to the player, left opens Albums in Apple Music mode.
 
-        .overlay(alignment: .bottom) { bottomPanel }
+        // The FAB floats just above the bottom panel (116pt tall), matching
+        // the old bottom padding of 130pt.
         .overlay(alignment: .bottomLeading) {
-            // Sits above the bottom panel (116pt tall + 18pt bottom inset) so it
-            // never underlaps the glass bar and always receives taps.
             if showFAB {
                 Button { showImporter = true } label: {
                     Image(systemName: "plus")
@@ -356,7 +359,7 @@ struct MusicPageView: View {
                     trackRow(index: index, track: track, queue: list)
                 }
             }
-            .padding(.bottom, 186)
+            .padding(.bottom, listBottomPadding)
         }
     }
 
@@ -639,6 +642,11 @@ struct MusicPageView: View {
             .ignoresSafeArea(edges: .bottom)
         }
     }
+
+    /// Extra clearance kept below the last row so it can scroll clear of the
+    /// floating "+" button (54pt tall, sitting 14pt above the panel) on local
+    /// playlists; Apple Music and album lists have no FAB.
+    private var listBottomPadding: CGFloat { showFAB ? 84 : 20 }
 
     private var miniTitle: String {
         guard let track = app.current else { return "Ничего не играет" }

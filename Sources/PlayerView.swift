@@ -253,7 +253,7 @@ struct PlayerView: View {
     private var transportRow: some View {
         HStack {
             Button {
-                app.player.repeatMode = app.player.repeatMode.next
+                app.cycleRepeatMode()
             } label: {
                 Image(systemName: app.player.repeatMode == .one ? "repeat.1" : "repeat")
                     .font(.system(size: 20, weight: .medium))
@@ -276,7 +276,7 @@ struct PlayerView: View {
             }
 
             Button {
-                app.player.shuffle.toggle()
+                app.toggleShuffle()
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 20, weight: .medium))

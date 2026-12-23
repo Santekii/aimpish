@@ -16,6 +16,12 @@ final class AppleMusicService: ObservableObject {
     /// because all `MPMusicPlayerController` calls run on `pollQueue`.
     @Published private(set) var starting = false
 
+    /// Repeat/shuffle are owned by the shared transport UI (`AppState`) and
+    /// mirrored onto the system player so Apple Music tracks repeat one song
+    /// or the whole album queue the same way local tracks do.
+    private var repeatMode: RepeatMode = .off
+    private var shuffleEnabled = false
+
     private(set) var position: TimeInterval = 0
     /// Called on playback-head changes; AppState forwards it to PlaybackClock.
     var onPosition: ((TimeInterval) -> Void)?
@@ -173,17 +179,48 @@ final class AppleMusicService: ObservableObject {
         isPlaying = true
 
         let player = self.player
+        let repeatMode = Self.systemRepeatMode(self.repeatMode)
+        let shuffleMode: MPMusicShuffleMode = shuffleEnabled ? .songs : .off
         pollQueue.async { [weak self] in
             let collection = MPMediaItemCollection(items: ordered)
             let descriptor = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: collection)
             descriptor.startItem = item
+            // Apply the transport modes both before and after `setQueue`: a
+            // fresh queue can reset them, while some system versions ignore
+            // modes assigned before the queue exists.
+            player.repeatMode = repeatMode
+            player.shuffleMode = shuffleMode
             player.setQueue(with: descriptor)
+            player.repeatMode = repeatMode
+            player.shuffleMode = shuffleMode
             player.play()
             Task { @MainActor [weak self] in
                 guard let self, self.commandToken == token else { return }
                 self.starting = false
                 self.syncNowPlaying()
             }
+        }
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) {
+        repeatMode = mode
+        let player = self.player
+        let system = Self.systemRepeatMode(mode)
+        pollQueue.async { player.repeatMode = system }
+    }
+
+    func setShuffle(_ enabled: Bool) {
+        shuffleEnabled = enabled
+        let player = self.player
+        let system: MPMusicShuffleMode = enabled ? .songs : .off
+        pollQueue.async { player.shuffleMode = system }
+    }
+
+    private nonisolated static func systemRepeatMode(_ mode: RepeatMode) -> MPMusicRepeatMode {
+        switch mode {
+        case .off: return .none
+        case .one: return .one
+        case .all: return .all
         }
     }
 
