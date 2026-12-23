@@ -132,7 +132,7 @@ struct MusicPageView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Треки исчезнут из плеера. Файлы не стираются: они будут перемещены в папку «Корзина» рядом с музыкой.")
+            Text("Треки исчезнут из плеера, а их файлы будут удалены с устройства.")
         }
         .onChange(of: app.playlistTracks.map(\.id)) { ids in
             if selectionMode {
@@ -243,6 +243,10 @@ struct MusicPageView: View {
                 menuButton(symbol: "square.and.arrow.down", title: "Импорт файлов") {
                     showMenu = false
                     showImporter = true
+                }
+                menuButton(symbol: "folder", title: "Папка с музыкой…") {
+                    showMenu = false
+                    app.showSettings = true
                 }
                 menuButton(symbol: "arrow.clockwise", title: "Пересканировать") {
                     showMenu = false
@@ -502,11 +506,17 @@ struct MusicPageView: View {
                 .font(.system(size: 16, weight: .semibold))
             Text(isApple
                  ? "Добавьте музыку в приложении «Музыка» — треки появятся здесь."
-                 : "Нажмите «+», чтобы добавить аудиофайлы.")
+                 : "Нажмите «+», чтобы добавить аудиофайлы, или выберите папку с загрузками (например, Yandex Browser) — плеер будет играть оригиналы прямо из неё.")
                 .font(.system(size: 12))
                 .foregroundStyle(Color(hex: 0x9A9A9A))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 30)
+            if !isApple {
+                FolderPickerButton { url in
+                    await app.chooseMusicFolder(url)
+                }
+                .padding(.top, 6)
+            }
             Spacer()
             Spacer()
         }
@@ -697,6 +707,66 @@ struct MusicPageView: View {
             try? await Task.sleep(nanoseconds: 3_200_000_000)
             guard bannerToken == token else { return }
             withAnimation(.easeOut(duration: 0.25)) { restoreBanner = nil }
+        }
+    }
+}
+
+/// Lets the user point the local library at any folder from the Files app
+/// (for instance the Yandex Browser downloads folder) and scans it in place.
+private struct FolderPickerButton: View {
+    let choose: @MainActor (URL) async -> String?
+    @State private var showPicker = false
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        Button {
+            showPicker = true
+        } label: {
+            HStack(spacing: 7) {
+                if busy {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.75)
+                }
+                Text(busy ? "Сканирую папку…" : "Выбрать папку с музыкой…")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 42)
+            .glass(14)
+        }
+        .buttonStyle(ObeliskButtonStyle())
+        .disabled(busy)
+        .fileImporter(
+            isPresented: $showPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                busy = true
+                Task { @MainActor in
+                    let error = await choose(url)
+                    busy = false
+                    if let error { errorText = error }
+                }
+            case .failure(let error):
+                errorText = error.localizedDescription
+            }
+        }
+        .alert(
+            "Папка с музыкой",
+            isPresented: Binding(
+                get: { errorText != nil },
+                set: { if !$0 { errorText = nil } }
+            )
+        ) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
         }
     }
 }

@@ -91,11 +91,12 @@ struct TransportPlayButton: View {
     var width: CGFloat = 62
     var height: CGFloat = 56
 
-    /// Only the Apple Music source is blocked by its own loading: local
-    /// playback stays usable immediately while the Apple library loads in the
-    /// background.
+    /// The Apple Music source shows a spinner while the library is loading,
+    /// while a tapped track is being handed to the system player, and until
+    /// the first track appears. Local playback stays usable immediately.
     private var loading: Bool {
-        apple.loading && app.source == .appleMusic && apple.nowPlaying == nil
+        guard app.source == .appleMusic else { return false }
+        return apple.starting || (apple.loading && apple.nowPlaying == nil)
     }
 
     var body: some View {

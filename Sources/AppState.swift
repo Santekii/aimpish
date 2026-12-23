@@ -225,13 +225,17 @@ final class AppState: ObservableObject {
             source = .appleMusic
             clock.position = 0
             if !apple.authorized { apple.requestAccess() }
-            let filtered = queue.filter { $0.source == .appleMusic }
+            let filtered = queue.contains(where: { $0.source != .appleMusic })
+                ? queue.filter { $0.source == .appleMusic }
+                : queue
             apple.play(track, queue: filtered.isEmpty ? [track] : filtered)
         } else {
             if apple.isPlaying { apple.pause() }
             source = .local
             clock.position = 0
-            let filtered = queue.filter { $0.source == .local }
+            let filtered = queue.contains(where: { $0.source != .local })
+                ? queue.filter { $0.source == .local }
+                : queue
             player.play(track, queue: filtered.isEmpty ? [track] : filtered)
         }
     }
@@ -356,9 +360,10 @@ final class AppState: ObservableObject {
         rebuildAlbums()
     }
 
-    /// Deletes local tracks from the library (their files are moved to the
-    /// "Корзина" folder inside Music instead of being erased) and keeps the
-    /// player's queue consistent.
+    /// Deletes local tracks from the library and removes their audio files
+    /// from disk (no trash folder is kept: deleted songs must not linger as
+    /// duplicates inside the player's folder). Keeps the player's queue
+    /// consistent and never touches files of any other track.
     func deleteTracks(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         let removed = library.remove(ids: ids)

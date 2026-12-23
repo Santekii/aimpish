@@ -146,8 +146,8 @@ struct SettingsView: View {
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.white)
             Text(app.library.usesCustomMusicFolder
-                 ? "Плеер использует выбранную папку из «Файлов». Список треков, теги и обложки читаются и сохраняются прямо в оригинальные файлы этой папки."
-                 : "По умолчанию это «Файлы» → «На iPhone» → Obelisk → Music. Можно выбрать другую папку в «Файлах» (например, Music в iCloud Drive) — плеер будет работать с оригиналами в ней.")
+                 ? "Плеер играет и сохраняет теги прямо в оригиналах выбранной папки (включая вложенные папки загрузок). Ничего не копируется в папку приложения."
+                 : "Чтобы не держать дубликаты в папке приложения, выберите в «Файлах» папку загрузок Yandex Browser (или любую другую) — плеер будет работать с оригиналами прямо в ней. Сейчас используется «На iPhone → Obelisk → Music».")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Color(hex: 0x8F8F8F))
                 .lineSpacing(2)
@@ -190,7 +190,7 @@ struct SettingsView: View {
                         Text("Сбросить")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.86))
-                            .frame(width: 86, height: 38)
+                            .frame(width: 92, height: 38)
                             .glass(12)
                     }
                     .buttonStyle(ObeliskButtonStyle())
